@@ -41,12 +41,6 @@ function parseBooleanInput(value: string): boolean {
   return normalized === '' || normalized === 'true' || normalized === '1' || normalized === 'yes';
 }
 
-// Opt-in flags: empty means false (unlike fail-on-error, whose empty means true).
-function parseOptInFlag(value: string): boolean {
-  const normalized = value.trim().toLowerCase();
-  return normalized === 'true' || normalized === '1' || normalized === 'yes';
-}
-
 function boolOutput(value: boolean): string {
   return value ? 'true' : 'false';
 }
@@ -57,6 +51,15 @@ function statusLabel(status: SignatureStatus): string {
   return 'absent';
 }
 
+function failedExtensions(result: VerifyResult): string {
+  return result.extensions.checks.filter((c) => !c.ok).map((c) => (c.detail ? `${c.name} (${c.detail})` : c.name)).join('; ');
+}
+
+function extensionsLabel(result: VerifyResult): string {
+  if (!result.extensions.present) return 'absent';
+  return result.extensions.ok ? 'valid' : 'invalid';
+}
+
 function verificationMessage(result: VerifyResult): string {
   if (result.error) return result.error;
   if (!result.hashMatch) {
@@ -65,7 +68,29 @@ function verificationMessage(result: VerifyResult): string {
   if (result.signatureStatus === 'invalid') {
     return `Invalid Ed25519 signature for signer ${result.signerKey || 'unknown'}`;
   }
+  if (result.pqStatus === 'invalid') {
+    return 'Invalid post-quantum signature (ML-DSA-65), or no valid agent signature next to it';
+  }
+  if (!result.extensions.ok) return `Receipt extensions: ${failedExtensions(result)}`;
   return result.ok ? 'Verification passed' : 'Verification failed';
+}
+
+// One line about the post-quantum key, or '' when there is nothing to say.
+function pqKeyMessage(result: VerifyResult): string {
+  const reg = result.pqRegistration;
+  if (result.pqStatus !== 'valid' || !reg) return '';
+  switch (reg.status) {
+    case 'before-anchor':
+      return `Post-quantum key registered by ${result.signerKey} on ${reg.registeredAt}, before the anchor (tx ${reg.txHash})`;
+    case 'after-anchor':
+      return `Post-quantum key registered on ${reg.registeredAt}, after this receipt (tx ${reg.txHash}): the pq signature does not protect it`;
+    case 'not-first':
+      return `${result.signerKey} registered a different post-quantum key first, on ${reg.registeredAt} (tx ${reg.txHash}). Only the first one counts, so the pq signature does not protect this receipt`;
+    case 'not-found':
+      return `Post-quantum key not registered on ${result.signerKey}: the pq signature is not tied to the signer`;
+    default:
+      return `Post-quantum key registration not checked (${reg.error || 'Horizon unavailable'})`;
+  }
 }
 
 async function appendFileIfConfigured(envName: string, body: string): Promise<boolean> {
@@ -87,6 +112,7 @@ async function setOutput(name: string, value: string): Promise<void> {
 async function setOutputs(result: VerifyResult): Promise<void> {
   await Promise.all([
     setOutput('verified', boolOutput(result.ok)),
+    setOutput('cid_match', boolOutput(result.cidMatch === true)),
     setOutput('hash_match', boolOutput(result.hashMatch)),
     setOutput('hash_only', boolOutput(result.hashOnly)),
     setOutput('signature_valid', statusLabel(result.signatureStatus)),
@@ -94,6 +120,11 @@ async function setOutputs(result: VerifyResult): Promise<void> {
     setOutput('content_sha256', result.computedHash),
     setOutput('cid', result.cid || ''),
     setOutput('gateway', result.gateway || ''),
+    setOutput('pq_signature', statusLabel(result.pqStatus)),
+    setOutput('pq_registration', result.pqRegistration?.status || ''),
+    setOutput('pq_registered_at', result.pqRegistration?.registeredAt || ''),
+    setOutput('pq_registration_tx', result.pqRegistration?.txHash || ''),
+    setOutput('extensions', extensionsLabel(result)),
     setOutput('error', result.error || ''),
   ]);
 }
@@ -108,6 +139,7 @@ function renderSummary(result: VerifyResult): string {
     ['Gateway', result.gateway || ''],
     ['Fetch URL', result.url || ''],
     ['Verified', boolOutput(result.ok)],
+    ['Served bytes match the CID', boolOutput(result.cidMatch === true)],
     ['Hash match', boolOutput(result.hashMatch)],
     ['Hash-only document', boolOutput(result.hashOnly)],
     ['Recomputed SHA-256', result.computedHash || ''],
@@ -116,6 +148,13 @@ function renderSummary(result: VerifyResult): string {
     ['Signature status', statusLabel(result.signatureStatus)],
     ['Agent id', result.agentId || 'N/A'],
   ];
+  if (result.pqStatus !== 'absent') {
+    rows.push(['Post-quantum signature (ML-DSA-65)', statusLabel(result.pqStatus)]);
+    const keyLine = pqKeyMessage(result);
+    if (keyLine) rows.push(['Post-quantum key', keyLine]);
+  }
+
+  if (result.extensions.present) rows.push(['Receipt extensions', result.extensions.ok ? 'valid' : failedExtensions(result)]);
 
   return [
     '## Nirium Audit CID Verification',
@@ -148,15 +187,28 @@ export async function run(): Promise<void> {
         .filter(Boolean)
     : undefined;
   const failOnError = parseBooleanInput(getInput('fail-on-error') || 'true');
-  const requireSignature = parseOptInFlag(getInput('require-signature'));
+  // Default true (#567): empty means required.
+  const requireSignature = parseBooleanInput(getInput('require-signature'));
+  // Default false: empty means not required.
+  const requirePqRaw = getInput('require-pq');
+  const requirePq = requirePqRaw !== '' && parseBooleanInput(requirePqRaw);
+  const horizonUrl = getInput('horizon') || undefined;
 
   const result = await fetchAndVerifyCid(cid, {
     gateway: gateway || undefined,
     gateways,
     requireSignature,
+    requirePq,
+    horizonUrl,
   });
   await setOutputs(result);
   await writeSummary(result);
+
+  const keyLine = pqKeyMessage(result);
+  if (keyLine) {
+    if (result.pqRegistration?.status === 'before-anchor') info(keyLine);
+    else warning(keyLine);
+  }
 
   const message = verificationMessage(result);
   if (!result.ok) {

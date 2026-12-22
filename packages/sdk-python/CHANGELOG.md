@@ -2,7 +2,29 @@
 
 All notable changes to the `nirium` (PyPI) package are documented here.
 
-## Unreleased
+## 0.15.1 - 2026-12-16
+
+- README only, so the PyPI page shows the README updated in #620. No code change.
+
+## 0.15.0 - 2026-12-08
+
+- Post-quantum signature for Audit Trail receipts, parity with the TypeScript SDK (nirium 0.23): `pq_keygen()`, `attest_pq()`, `verify_pq()`, `pq_key_id()`, `pq_key_registration_operation()` (manage_data `nirium-pq-v1` on your own account), `find_first_pq_key_registration()` and `check_pq_key_registration()` (only the account's first key counts). ML-DSA-65 (NIST FIPS 204), pure, empty context, over the same `nirium-audit-v1:<content_sha256>` statement as the ed25519 signature; the same seed gives the same key as `nirium pq keygen` and `pqKeygen`. New optional extra: `pip install "nirium[pq]"` (cryptography 51+).
+- `anchor_audit_record()` takes `signer` (a stellar_sdk Keypair, signs locally and checks `attestedBy`), `signer_id`, `pq_signer` and `pq`. A `pq` without an ed25519 signature sends nothing; a missing `pqAttested` in the answer raises.
+- New `audit_content_sha256()` and `attest_audit_record()`: the content hash follows the node's rule (`JSON.stringify` of the record, including JavaScript's key order), and floats are refused because JavaScript writes some of them differently.
+- Live checks, 8 Dec 2026, Nirium self-tests (not third-party use): testnet, a fresh account registered its key with `pq_key_registration_operation` (tx 8f1b2a6b...) and anchored QmWHkTV38bmSMmQDyop7WkQ95xu37smW9EkWuJXj3vuF2H; mainnet, the account that registered its key with nirium-cli 4.2.0 (tx 1cf5ff3c...) anchored QmdUWvhbXbENU9d4HBHef6pwxkXyr2ZF5LXanBaKP27ySQ from Python with the same seed. `nirium verify --require-pq` passes both.
+
+## 0.14.0 - 2026-12-03
+
+- The methods whose node routes answer `410` now raise a `DeprecationWarning` before the request: `execute()`, `execute_demo()`, `start_loop()`, `get_recent_signals()`, `create_payout_run()`, `submit_payout()`, `onboard_payout_recipient()`, `submit_payout_onboard()`, `deploy_treasury_vault()`, `deposit_to_treasury_vault()`, `build_treasury_rebalance()`, `propose_treasury_rebalance()` and `execute_treasury_rebalance()`. Treasury and Payouts were tested only with the team's own funds and discontinued on 30 Nov 2026. The treasury exits and the read methods are unchanged.
+- Docstrings no longer say "invite-only".
+- `__version__` and `setup.py` said 0.12.9 while `pyproject.toml` said 0.13.0; all three now say 0.14.0.
+
+## 0.13.0 - 2026-11-23
+
+- `stellar-sdk` dependency moves to `>=17.0.1,<18.0.0` (was `>=15.0.0,<16.0.0`). 15.0.0 carried XDR from before Protocol 28, so it could not read Protocol 28 or 30 types such as CAP-71 address-bound credentials or CAP-84 muxed contract addresses (`W...`). 17.0.1 carries Protocol 30 XDR, and Protocol 30 is live on mainnet.
+- From stellar-sdk 16 on, simulation records CAP-71 `ADDRESS_V2` credentials by default, so `x402_fetch()` now signs the address-bound preimage. The pre-sign policy already handled it: `ctx.authorization` reports `preimageType: "cap71"` and the bound address must equal the signer, as before.
+- `setup.py` declared `stellar-sdk>=11.0.0,<16.0.0` while `pyproject.toml` declared `>=15.0.0`; both now declare the same range.
+- Checked with real testnet payments to Nirium's own test endpoint (our own test, not usage): without a policy `6649626b8dd41b9690f74ce3bdc50f74e78fdfb7115bd65f684a817fa362bdbe`, with an ALLOW policy `f4185ab27a2f0facf0c5f003e71c97667878b7fc80bdb87946d68b46c215330c`, and a DENY policy that signed nothing.
 
 ## 0.12.9 - 2026-11-22
 

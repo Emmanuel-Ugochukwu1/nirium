@@ -10,6 +10,9 @@ Audit Trail receipts: anchor a sha-256 hash (optionally signed with ed25519) to 
 
 **What a receipt adds over the ledger:** a Stellar payment is already public, so a receipt that only repeats payer, payee and amount proves nothing new; link the transaction instead. Receipts are for what the ledger doesn't hold: policy decisions (including refused payments that were never signed), what a payment was for, off-chain records, and who declared them. More in the [design FAQ](https://github.com/nirium-protocol/nirium/blob/main/docs/DESIGN-FAQ.md).
 
+> **What a receipt proves**
+> A receipt proves the record has not changed since it was anchored and which key declared it. It does not prove the content is true. The time shown (`anchoredAt`) is the anchoring node's clock, not a ledger timestamp. A receipt is tamper-evident, not tamper-proof or immutable: anyone can check whether the data still matches its CID, but nothing prevents someone from changing a local copy.
+
 ## Anchor a record
 
 ```bash
@@ -45,6 +48,8 @@ client-supplied network field is rejected server-side anyway.
 | `--tag <label>` | free-form label | none |
 | `--sign` | attach an ed25519 attestation of which key produced this anchor | off |
 | `--key-env <VAR>` | env var holding the secret key to sign with (`--sign` only) | config store's `secretKey` |
+| `--pq` | also sign with your post-quantum key (ML-DSA-65), same statement; needs `--sign` | off |
+| `--pq-seed-env <VAR>` | env var holding the ML-DSA-65 seed (64 hex chars); implies `--pq` | config store's `pqSeed` |
 | `-u, --url <url>` | agent URL | `https://nirium-agent.fly.dev` |
 | `--save <file>` | save your own copy of the anchored document (see below) | off |
 | `--json` | machine-readable result | off |
@@ -85,6 +90,44 @@ public key (`G...`) ever leave this process, never the secret itself. If
 the node rejects the signature, nothing is anchored (`400`, exit non-zero).
 `nirium verify <cid>` independently re-checks it afterward and reports
 `SIGNATURE: VALID` against the same public key.
+
+### Post-quantum signature on your receipts
+
+```bash
+nirium pq keygen                     # once: ML-DSA-65 key, seed kept in ~/.niriumrc.json (pqSeed), never printed
+nirium pq register                   # once: manage_data nirium-pq-v1 on your own account (testnet by default)
+nirium anchor --record '{"order":"A-12"}' --sign --pq
+nirium verify <cid> --require-pq
+```
+
+A receipt is kept for years, and its ed25519 signature is what a large
+quantum computer could forge one day. `--pq` adds a second signature,
+ML-DSA-65 (NIST FIPS 204), over the same `nirium-audit-v1:<content_sha256>`
+statement, made locally like `--sign`: only the public key and the
+signature leave this process. It needs `--sign`, and the command fails if
+the node does not confirm it (`pqAttested`).
+
+The second signature only says something if your account registered the
+key before the receipt, while ed25519 still held. `nirium pq register`
+writes `sha-256` of the public key under `nirium-pq-v1` on the account of
+your `secretKey` (or `--key-env`). Only the account's first registration
+counts, so it refuses when the account already registered a different key,
+and does nothing when this key is already the first one. On
+`stellar:pubnet` it needs `--yes-mainnet`: it is a real transaction, and
+the entry locks one base reserve of your own XLM until you remove it.
+Back up `~/.niriumrc.json`: the 32-byte seed is the only way to rebuild
+the key, and a key registered later does not count. `nirium pq id` prints
+the key id; `--pq-seed-env <VAR>` takes the seed from an environment
+variable instead of the config store.
+
+This protects the receipt only. The payment it describes is still signed
+with the account's ed25519 key.
+
+Live check, 8 Dec 2026, testnet: a fresh account registered its key
+([`451c68ca…4e49`](https://stellar.expert/explorer/testnet/tx/451c68ca3a293f0b4ad12935b0e2439aab4f91b3c8a7a7cf69a5844e75444e49)),
+anchored [`QmZAomRf…Fia16`](https://nirium.xyz/verify?cid=QmZAomRfKZP1hLH4k7fP5oMa58NXUBcM8UqhooiZuFia16)
+with `--sign --pq`, and `nirium verify --require-pq` passed (`PQ KEY:
+REGISTERED ... before the anchor`). A Nirium self-test, not third-party use.
 
 ## Verify an audit record
 
@@ -131,7 +174,12 @@ nirium verify <cid> --gateway https://gateway.pinata.cloud --gateway https://ipf
 | `--json` | machine-readable result | off |
 | `--hash <hex>` | expected evidence hash for a hash-only anchor (`sha-256:` prefix optional) | none |
 | `--evidence <file>` | file whose SHA-256 is compared with the anchored hash | none |
-| `--require-signature` | fail unless the document has a valid agent signature | off |
+| `--allow-unsigned` | accept a document with no agent signature on its hash alone (integrity only) | off |
+| `--require-signature` | fail unless the document has a valid agent signature (the default since 4.0.0, kept for existing scripts) | on |
+| `--require-pq` | fail unless the document has a valid post-quantum signature whose key is the first one the signer registered, before the anchor | off |
+| `--horizon <url>` | Horizon used to look up the post-quantum key registration | from the document's `network` |
+| `--seller-receipt <file>` | the seller's signed x402 receipt (JSON), compared with the digest in the record | none |
+| `--response-body <file>` | the response body you received, compared with the digest in the record | none |
 
 If every gateway comes back 404 after exhausting retries, that's
 reported as **NOT YET AVAILABLE** (`availability: "not_yet_available"`
@@ -147,12 +195,69 @@ of the two checks actually ran and succeeded, a matching `--hash`/
 was verified, so `verify` prints `NOTHING VERIFIED`, exits non-zero, and
 sets `verified: false` in `--json`, instead of reporting a pass.
 
-An unsigned record still passes on its recomputed hash, with the
-signature reported as ABSENT. That also means someone can change a
-record, re-hash it and drop the signature, and it still passes. If you
-only trust receipts your agents signed, add `--require-signature`: an
-unsigned document then fails with a "Signature required" error. Same
-rule as the `require-signature` input of the verify-audit-cid Action.
+Since 4.0.0 an unsigned document fails by default ("Not signed ...
+integrity only"): its hash proves the content did not change, not who
+declared it, and someone could change a record, re-hash it and drop the
+signature. Pass `--allow-unsigned` to accept unsigned receipts on their
+hash alone. Same rule as the `require-signature` input of the
+verify-audit-cid Action.
+
+`verify` also recomputes the CID from the bytes each gateway serves and
+only reads a document whose bytes match it (`cidMatch` in `--json`), so a
+gateway cannot hand it a different document. A gateway that serves
+anything else is skipped; if none matches, it fails with
+`availability: "cid_mismatch"`.
+
+
+### Receipt extensions
+
+A record that declares `ext: "nirium-receipt-extensions-v1"` ([format](https://github.com/nirium-protocol/nirium/blob/main/docs/receipt-extensions-v1.md)) is also checked for what it adds: that it is in canonical form, that its `attempt` id matches its own fields (the same id joins a policy decision with the payment that followed), that a refusal code is on the list and matches the outcome, and the digests of the seller's receipt and of the response. `verify` prints one line per check:
+
+```
+✔ EXTENSIONS:  VALID (receipt extensions v1)
+```
+
+Give it what you kept and it compares that too: `--seller-receipt seller.json` (the seller's signed x402 receipt) and `--response-body body.bin` (the exact bytes you received). Giving one to a record that does not bind it fails. The seller's own signature on its receipt is not checked. `--json` adds `extensions`. A record without `ext` is reported exactly as before.
+
+```bash
+nirium verify <cid> --seller-receipt seller.json --response-body body.bin
+```
+
+### Post-quantum signature (pq)
+
+Some receipts carry a second signature next to `agent`: a `pq` block with
+ML-DSA-65 (NIST FIPS 204) over the same `nirium-audit-v1:<content_sha256>`
+statement. `verify` checks it and prints two more lines:
+
+```
+✔ PQ SIGNATURE: VALID (ML-DSA-65, NIST FIPS 204, same statement)
+✔ PQ KEY:      REGISTERED by G... on 2026-12-04T18:06:22Z, before the anchor (tx e773af42...)
+```
+
+A `pq` block that does not verify, or one with no valid `agent` signature
+next to it, fails the whole receipt. The signature only says something
+about the signer if the signer's own account registered sha-256 of the key
+(`manage_data` entry `nirium-pq-v1`) before the receipt was anchored, while
+ed25519 was still safe. `verify` looks that up on Horizon (mainnet or
+testnet, from the document's `network`; `--horizon` to use another).
+
+Only the account's **first** registration counts. Anyone holding the
+account's ed25519 key can add an entry, so once ed25519 breaks an attacker
+could register a key of their own and anchor after it; the first entry was
+written while ed25519 still held. Failed transactions, other accounts'
+operations and deletions are skipped, and overwriting or removing the
+entry later changes nothing.
+
+If the key was registered after the receipt, is not the account's first
+key, or was never registered, it prints a warning and the receipt still
+passes on its ed25519 signature. If Horizon is down or the account's
+history is longer than 5,000 operations, it says the key was not checked.
+Pass `--require-pq` to fail in all of those cases. In `--json`: `pqStatus`
+(`absent`, `valid`, `invalid`) and `pqRegistration.status`
+(`before-anchor`, `after-anchor`, `not-first`, `not-found`, `unknown`).
+
+This protects the receipt only. The payment it describes is still signed
+with the account's ed25519 key.
 
 ## Charge for your API in five minutes
 
@@ -358,14 +463,15 @@ nirium report export anchors|payments|payroll [--from <date>] [--to <date>] [--l
 
 Thin client for the Reporting node's `GET /api/reporting/summary` and
 `GET /api/reporting/export` - an aggregation layer over what the
-protocol has already anchored (payroll runs, x402/MPP receipts, IPFS
-anchors). **This is institutional-format output, not certified
+protocol has already anchored (x402/MPP receipts and IPFS anchors; the
+`payroll` export keeps the history of Payouts, which was tested only with
+the team's own funds and discontinued on 30 Nov 2026). **This is institutional-format output, not certified
 regulatory reporting** - anything filed with an authority remains the
 caller's own responsibility (the server's own disclaimer is reprinted in
 both commands' output).
 
-`report summary` prints settled payroll runs and totals, payment
-receipts by gateway, and anchor counts for the period. `report export
+`report summary` prints payment receipts by gateway and anchor counts
+for the period, plus the Payouts history block. `report export
 <type>` pulls the underlying rows:
 
 - Without `--csv`, rows print one per line on stdout. For `export
@@ -398,12 +504,13 @@ receipts by gateway, and anchor counts for the period. `report export
 ```bash
 nirium config set secretKey        # hidden prompt; or pipe it: ... | nirium config set secretKey
 nirium config set facilitatorApiKey  # same: never as an argument
+nirium config set pqSeed             # same; `nirium pq keygen` creates one for you
 nirium config list
 nirium config get payTo
 nirium config delete facilitatorApiKey
 ```
 
-Stores `secretKey`, `payTo`, `network`, and `facilitatorApiKey` in
+Stores `secretKey`, `payTo`, `network`, `facilitatorApiKey` and `pqSeed` in
 `~/.niriumrc.json` (mode `600`) so `pay`, `serve`, and `doctor` don't need
 them repeated on every invocation. Command-line flags and environment
 variables still take priority when present. `list` and `get` mask secret

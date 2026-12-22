@@ -13,8 +13,8 @@ curl https://nirium-agent.fly.dev/api/nodes
 ```
 
 Real JSON, no auth, right now: the live status of every execution node
-(Settlement, Audit Trail, Treasury Rebalance, Payouts, Reporting), which
-network each runs on, and which endpoints back it.
+(Settlement, Audit Trail, Policy Gate, Reporting, and the archived Treasury
+Rebalance and Payouts), which network each runs on, and which endpoints back it.
 
 Uptime history for the same endpoints is public at
 [nirium-protocol.github.io/status](https://nirium-protocol.github.io/status)
@@ -51,10 +51,15 @@ It should print `SIGNATURE: VALID`, signed by
 `VERIFICATION PASSED`. That receipt was anchored on mainnet by TIA, an
 external integrator, with its own key, for the payment
 [`cc5740ae…b577808a`](https://stellar.expert/explorer/public/tx/cc5740aebf850194532392a1d216c2af620c70a7c46c8b36a0ea4a06b577808a)
-(18 Oct 2026). TIA has anchored seven receipts on mainnet between 18 Oct
+(18 Oct 2026). TIA has anchored eight receipts on mainnet between 18 Oct
 and 12 Nov 2026, with two keys of its own (each one listed in EVIDENCE). The
 wallets behind its payments are also TIA's own, so we count these as
 integration tests, not as paying customers.
+
+The same page has eight more examples, each saying whose receipt it is: a
+payment a policy blocked, one held until a person approved it, a shipment
+handoff signed by several keys, a proof of delivery, and others. Most are
+testnet demos or integration tests, and the page says so.
 
 To see why a receipt can be trusted, change one character of any receipt
 and verify it again: the signature still belongs to the original, the file
@@ -64,48 +69,33 @@ The /verify page recomputes the CID and the hash in your browser from the
 gateway bytes, but checks the signature on our server; the CLI checks
 everything on your machine. An outside reviewer, [holistis](https://github.com/holistis),
 checked two receipts with their own code and no Nirium tools on 19 Nov 2026,
-and their 21 test cases now run in our CI (details in EVIDENCE, section 1).
+and their 21 test cases now run in our CI (details in EVIDENCE, section 3).
 
 ## 3. Payments that settle
 
 - **Mainnet:** the x402 payment account,
   [`GCLBBPON…ZWKBHP`](https://stellar.expert/explorer/public/account/GCLBBPON256CV7ATEHM5B54BOKNC7GX53MBINJ42MHVXGDMMZ3ZWKBHP),
-  has 39 settled payments. The last three settled on 18 Nov 2026, in a
-  mainnet test of the pre-sign policy hook by AgentLedger, whose founder works
-  with Nirium part-time. None of them came from an external payer; they are
-  our own and our integrators' tests.
-- **Testnet:** a payment through `nirium-cli` on 10 Nov 2026 settled as
+  has 43 settled payments (counted on Horizon on 21 Dec 2026; the last one is
+  from 9 Dec 2026). The last three, on 9 Dec 2026, are our own self-tests from a
+  contract account whose only key is ML-DSA-65. Before them, the last of the
+  first 40 was on 24 Nov 2026, our own test of `nirium` 0.20.0, and three on
+  18 Nov 2026 were a mainnet test of the pre-sign policy hook by AgentLedger,
+  whose founder works with Nirium part-time. None of them came from an external
+  payer; they are our own and our integrators' tests.
+- **Testnet:** the server snippet on nirium.xyz, run as published with
+  `nirium` 0.20.0 on 25 Nov 2026, settled 0.05 USDC between our own test accounts as
+  [`0ab43362…6025e24`](https://stellar.expert/explorer/testnet/tx/0ab43362e90d5d123ade51ea906fa760c7d042dfd4d01c5ca8815aa6e6025e24),
+  and a payment through `nirium-cli` on 10 Nov 2026 settled as
   [`4b1427ae…8607ecf3`](https://stellar.expert/explorer/testnet/tx/4b1427ae8328a0c1c70daaa412f941234895a8c9f5fd85c03c49501e8607ecf3).
   Settlement on testnet goes through a hosted facilitator and sometimes
   fails on the first try; a retry settles.
 
 Live counts, each labeled with its source: [nirium.xyz/stats](https://nirium.xyz/stats).
 
-## 4. Treasury Node - real money, on mainnet, with a contract that can't take it
+## 4. Treasury and Payouts
 
-Nirium doesn't hold the vault. It holds the `RebalanceManager` role of a
-[DeFindex](https://defindex.io) vault the client owns, and DeFindex's own
-`rebalance()` function never takes a destination address - withdrawal isn't
-forbidden, it's inexpressible in the contract. That's not our framing; it's
-verifiable in DeFindex's own source.
-
-Three things you can check on Stellar Expert directly:
-
-- Vault deployed, client signs: [`93ff6284…78416`](https://stellar.expert/explorer/public/tx/93ff6284cdf03706624c88434a79fba1b213ee547f58e09a9248f75373178416)
-- Autonomous invest, **the agent signs** - this is the one that matters: the agent moved funds it doesn't own, and the contract gave it no way to take them out. [`82d73f53…6b3d4`](https://stellar.expert/explorer/public/tx/82d73f537e907140367f9343f63a36704c74a5286aced7a938cee8fffb56b3d4)
-- The vault contract itself, roles readable on-chain: [`CAMDXG6L…K57MH`](https://stellar.expert/explorer/public/contract/CAMDXG6L4LXLXXV675KZSHM3BMSETZ4NVMC7JYIQCZ2JTG54OMSK57MH)
-
-The DeFindex vault and its Blend v2 strategy code were audited by OtterSec
-(March 2025: 16 findings, 13 of them vulnerabilities, all resolved). The
-Etherfuse CETES pool itself is outside that audit. Full writeup with the
-same links: [this repo's own README, "Networks"
-section](../README.md#networks), and the identical evidence is
-cross-referenced in the full [nirium-core
-mirror](https://github.com/nirium-protocol/nirium-core) - both our repos
-cite the same transactions; the chain is the independent source.
-
-Status: invite-only. Four self-funded rebalances so far, the last on
-6 Aug 2026. Autonomous execution for clients waits on a written legal opinion.
+Treasury and Payouts were tested only with the team's own funds and discontinued on 30 Nov 2026. Their code is archived, not deleted; the transactions stay public in
+[EVIDENCE.md](../EVIDENCE.md).
 
 ## 5. Real partner integrations, not listed logos
 
@@ -185,7 +175,7 @@ omit it - caught 2026-09-28 re-verifying this page.
 
 ### Stellar Wave on Drips (from 18 Nov 2026)
 
-Since Wave 11 we also publish issues on [Stellar Wave](https://www.drips.network/wave): 48 so far, labeled [`Stellar Wave`](https://github.com/nirium-protocol/nirium/issues?q=label%3A%22Stellar+Wave%22). Contributors apply with a plan and we assign by merit. Only merged work counts: 21 PRs merged so far (23 Nov 2026 UTC), each listed in EVIDENCE. Same rule as GrantFox: contributors earn Wave points, so this is people building on the code, not product demand. The running list is in [EVIDENCE.md](../EVIDENCE.md), section 14, and on [nirium.xyz/stats](https://nirium.xyz/stats).
+Since Wave 11 we also publish issues on [Stellar Wave](https://www.drips.network/wave): 81 so far, labeled [`Stellar Wave`](https://github.com/nirium-protocol/nirium/issues?q=label%3A%22Stellar+Wave%22). Contributors apply with a plan and we assign by merit. Only merged work counts: 25 PRs had merged when Wave 11 closed on 25 Nov 2026, each listed in EVIDENCE; 45 of the 70 issues then published were still open; on 22 Dec 2026, 51 of the 81 are open. A PR merged after that date is listed as post-Wave (for example #635, merged 22 Dec 2026). Same rule as GrantFox: contributors earn Wave points, so this is people building on the code, not product demand. The running list is in [EVIDENCE.md](../EVIDENCE.md), section 14, and on [nirium.xyz/stats](https://nirium.xyz/stats).
 
 ## 8. How we review each other's pull requests
 
@@ -196,4 +186,8 @@ Approvals between the two maintainers (@Eras256 and @M0nsxx) are often AI-assist
 *Every number and link on this page was checked live against its source
 (Horizon, GitHub's API, the running API itself, `nirium-cli verify`) before
 being written down - not copied from an internal doc or an earlier draft.
-Last verified: 22 Nov 2026.*
+Last verified: 22 Nov 2026 (sections 2 to 4 and the Stellar Wave
+counts in section 7 were updated on 25 Nov 2026). Re-checked on 21 Dec 2026:
+the payment count and dates in section 3, the node list in section 1 (`/api/nodes`),
+the Stellar Wave counts in section 7, and the links on this page. Not re-read
+line by line that day: sections 5 and 6 beyond their links.*

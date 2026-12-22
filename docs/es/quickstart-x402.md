@@ -4,7 +4,7 @@ Esta guía de inicio rápido muestra cómo un agente o script paga un endpoint x
 
 ## Lo que Necesitas
 
-- Node.js >=22.12.0 - `@stellar/stellar-sdk` 16.x (una dependencia de `nirium`) lo requiere; un Node más antiguo resuelve silenciosamente un SDK incompatible más antiguo en lugar de fallar.
+- Node.js >=22.12.0 - `@stellar/stellar-sdk` 17.x (una dependencia de `nirium`) lo requiere; un Node más antiguo resuelve silenciosamente un SDK incompatible más antiguo en lugar de fallar.
 - Un proyecto limpio donde puedas instalar `nirium`.
 
 No uses una clave secreta de mainnet mientras pruebas este flujo.
@@ -15,7 +15,7 @@ No uses una clave secreta de mainnet mientras pruebas este flujo.
 mkdir nirium-x402-demo
 cd nirium-x402-demo
 npm init -y
-npm install nirium @stellar/stellar-sdk@16 tsx typescript dotenv
+npm install nirium @stellar/stellar-sdk@17 tsx typescript dotenv
 ```
 
 ## 2. Crear y Financiar una Clave Stellar
@@ -199,11 +199,9 @@ Un `200` con datos no prueba el pago por sí solo; lo prueba la transacción liq
 
 | Endpoint | Método | Precio | Red |
 | --- | --- | --- | --- |
-| `/api/v1/premium/signals` | GET | 0.02 USDC | Solo testnet |
 | `/api/v1/premium/market` | GET | 0.05 USDC | Testnet y pubnet |
-| `/api/v1/premium/execute` | POST | 0.25 USDC | Solo testnet |
 
-Precios leídos del reto `402` de cada endpoint en vivo el 22-nov-2026. En mainnet, `signals` y `execute` devuelven `501` (el agente de mainnet no tiene llave de firma, por diseño).
+Precios leídos del reto `402` de cada endpoint en vivo el 21-dic-2026 (testnet y mainnet piden 0.05 USDC). `/premium/signals` y `/premium/execute` se archivaron el 30 nov 2026 y devuelven `410` sin cobrar.
 
 ## Python / LangChain
 

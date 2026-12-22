@@ -14,7 +14,7 @@ The verification model reconstructs the signed statement from the **recomputed**
 ## Prerequisites
 
 - Node.js >=22.12.0
-- `@stellar/stellar-sdk` v16.x for Stellar Ed25519 public key decoding
+- `@stellar/stellar-sdk` v17.x for Stellar Ed25519 public key decoding
 - `curl` for the command-line example
 
 ## 1. Fetch the Audit Document from IPFS
@@ -142,7 +142,7 @@ console.log(`Signature valid: ${isValid}`);
 Install dependencies and run:
 
 ```bash
-npm install --save-dev @stellar/stellar-sdk@16 tsx typescript
+npm install --save-dev @stellar/stellar-sdk@17 tsx typescript
 npx tsx verify-audit.ts
 ```
 
@@ -162,7 +162,7 @@ npm install -g nirium-cli
 nirium verify QmSSZdtt3dQ8BqUm62zrKQ85E4BUHYiVfvDgZmHfJsqU1U --json
 ```
 
-**Output** (`nirium-cli` 3.2.4, `attempts` trimmed):
+**Output** (`nirium-cli` 4.3.1, run on 21 Dec 2026, `attempts` trimmed):
 
 ```json
 {
@@ -174,12 +174,20 @@ nirium verify QmSSZdtt3dQ8BqUm62zrKQ85E4BUHYiVfvDgZmHfJsqU1U --json
   "hashStatus": "match",
   "expectedHash": "ab44f8883af819f7496f2cef29eaea0651f6d97af78aa8088fd8ef4dc4b753c9",
   "computedHash": "ab44f8883af819f7496f2cef29eaea0651f6d97af78aa8088fd8ef4dc4b753c9",
+  "providedHash": "",
   "signatureStatus": "valid",
   "signatureScheme": "ed25519",
   "signerKey": "GD5AFNPTKVZPNWZWKLOULOE7BN4E7ZC73WV5YMBCULYQXWFCGDESUNOZ",
   "statement": "nirium-audit-v1:ab44f8883af819f7496f2cef29eaea0651f6d97af78aa8088fd8ef4dc4b753c9",
   "declaredStatement": "nirium-audit-v1:ab44f8883af819f7496f2cef29eaea0651f6d97af78aa8088fd8ef4dc4b753c9",
   "agentId": "arcusx-dispute-resolver",
+  "pqStatus": "absent",
+  "extensions": {
+    "present": false,
+    "ok": true,
+    "checks": []
+  },
+  "cidMatch": true,
   "gateway": "https://nirium.myfilebase.com"
 }
 ```
@@ -196,10 +204,10 @@ Or pass `--evidence <file>` to compute the hash from a local file:
 nirium verify QmHashOnlyCID --evidence ./original-evidence.json --json
 ```
 
-An unsigned record still passes on its recomputed hash, with `signatureStatus: "absent"`. If you only trust receipts your agents signed, add `--require-signature` (nirium-cli 3.2.6 or newer, same rule as the Action's `require-signature` input): an unsigned document then fails.
+Since nirium-cli 4.0.0 (and the Action since nirium#569) an unsigned document fails by default: its hash proves the content did not change, not who declared it. To accept unsigned receipts on their hash alone, pass `--allow-unsigned` (Action: `require-signature: "false"`). Both the CLI (4.0.0) and the Action (nirium#568) also recompute the CID from the bytes the gateway serves, so a gateway cannot hand them a different document.
 
 ```bash
-nirium verify <CID> --require-signature --json
+nirium verify <CID> --allow-unsigned --json
 ```
 
 ## A Hash-Only Example
@@ -238,6 +246,7 @@ is exactly what was pinned; any reformatting changes the CID.
 
 ## Next Steps
 
+- Records with `ext: "nirium-receipt-extensions-v1"` carry an attempt id, refusal codes and digests that `nirium verify` also checks: [receipt-extensions-v1.md](receipt-extensions-v1.md)
 - Automate verification in CI with the [verify-audit-cid GitHub Action](../actions/verify-audit-cid)
 - See [`actions/verify-audit-cid/src/verify.ts`](../actions/verify-audit-cid/src/verify.ts) for the reference implementation
 - Use `anchorAuditRecord()` in the SDK to create your own audit anchors: [`packages/sdk/README.md`](../packages/sdk/README.md)

@@ -2,7 +2,53 @@
 
 All notable changes to the `nirium` package are documented here.
 
-## Unreleased
+## 0.25.1 - 2026-12-16
+
+README only, no code change: documents what 0.25.0 added and was missing from the README (refusal codes, `checkReceiptExtensions`, `x402AttemptId`, payout proofs with `withPayToProof` and `checkPayToProof`), lists the receipt, private-record and post-quantum functions in API Coverage, says the MPP known issue applies from 0.20.0 on (not only 0.20.0 and 0.21.0), and moves a paragraph of the policy conformance section back to its place.
+
+## 0.25.0 - 2026-12-16
+
+- New: receipt extensions v1 ([docs](https://github.com/nirium-protocol/nirium/blob/main/docs/receipt-extensions-v1.md)). `x402DecisionRecord()` turns what `policy.onDecision` receives into a record to anchor, and `x402PaymentRecord()` does it for the settled payment; both carry the same `attempt` id, so "the policy allowed this" and "this paid it" can be matched. The payment record can bind the digest of the seller's own signed receipt (`sellerReceiptOf(response)`) and of the body you received. `checkReceiptExtensions()` checks all of it. Only records with `ext: "nirium-receipt-extensions-v1"` are checked.
+- New: `code` and `evidence` in `X402PolicyDecision`, a closed list of refusal codes for a DENY or WAIT (`X402_DECISION_CODES`). Optional: they are recorded, never enforced.
+- New, opt-in: `withPayToProof(policy)` refuses a payment whose payTo contradicts the addresses the seller publishes (the draft x402 Payout Proofs, DNS over HTTPS and a well-known file). A seller who publishes nothing is never blocked. The draft is not a standard yet.
+- `canonicalJson()` is now tested against the RFC 8785 vectors, and refuses three things it used to write wrong: array holes, lone surrogates and objects that are not plain (a `Date` became `{}`). The hash of any record it wrote right does not change.
+
+## 0.24.0 - 2026-12-12
+
+- New: private records. `sealRecord()` wraps a record with a random 256-bit nonce and returns it with its sha256, so you anchor `{ hash }` and keep the record: a bare hash of a low-entropy record (an amount, a date) can be guessed, a sealed one cannot. `sealRecord(body, { chain: true })` and `{ after }` chain records with `seq` + `prev`; `verifyRecordChain()` reports every broken link, and checks each record against its anchored hash when you pass them. `hmacRef()` replaces payment references and other ids with a per-scope HMAC only the key holder can match. `canonicalJson()` and `privateRecordSha256()` are exported for verifiers in other languages. Format `nirium-private-record-v1`; existing receipts are unchanged. Pattern from Shamba Records' Microvault (microvault#262), written independently.
+
+## 0.23.1 - 2026-12-08
+
+- README only: the post-quantum section said the node stored `pq` only on testnet and that `nirium verify` would check it in a later CLI release. The node stores it on mainnet too (since 4 Dec 2026) and nirium-cli 4.1.0 checks it. No code change.
+
+## 0.23.0 - 2026-12-04
+
+- New, preview: post-quantum signature for audit receipts. `pqKeygen()`, `attestPq()` and `verifyPq()` sign and check `nirium-audit-v1:<content_sha256>` with ML-DSA-65 (NIST FIPS 204), the same statement the ed25519 `agent` signature covers. `pqKeyRegistrationOperation()` and `findPqKeyRegistration()` register the key's sha-256 on the payer's own account (`manage_data` `nirium-pq-v1`) and read its ledger date back from Horizon. Adds `@noble/post-quantum`, loaded only when one of these functions runs. The Nirium node stores `pq` in the anchored receipt (testnet and mainnet since 4 Dec 2026), and `nirium-cli` 4.1.0 checks it.
+- `anchorAuditRecord()` takes `pqSigner` (an ML-DSA-65 key pair from `pqKeygen()`) or a ready-made `pq` block, and sends the post-quantum signature next to `agent`. Only the public key and the signature leave the process. It refuses `pq` without an ed25519 signature, before sending anything, and throws if the node does not answer `pqAttested: true` (a node that predates `pq`). `AuditAnchor` gains `pqAttested`.
+- Post-quantum key registration: only the FIRST key an account registers under `nirium-pq-v1` counts. `findPqKeyRegistration()` now returns null for a key registered after another one, new `checkPqKeyRegistration()` tells `first`, `not-first` and `not-registered` apart, and new `findFirstPqKeyRegistration()` returns the account's first key. Deletions are skipped. A history longer than `maxPages` now throws instead of answering "not registered".
+
+## 0.22.0 - 2026-12-03
+
+- Marked `@deprecated` the methods whose node routes answer `410`: `execute()`, `executeDemo()`, `startLoop()`, `getRecentSignals()`, `createPayoutRun()`, `submitPayout()`, `onboardPayoutRecipient()`, `submitPayoutOnboard()`, `deployTreasuryVault()`, `depositToTreasuryVault()`, `buildTreasuryRebalance()`, `proposeTreasuryRebalance()` and `executeTreasuryRebalance()`. Treasury and Payouts were tested only with the team's own funds and discontinued on 30 Nov 2026. The methods stay, so existing code gets the node's error instead of a missing function.
+- Not deprecated: the treasury exits (`withdrawFromTreasuryVault()`, `setTreasuryRebalanceManager()`, `submitTreasuryTx()`), the treasury reads and `getPayoutRuns()` / `getPayoutTerms()` / `getPayoutInfo()`.
+- Docs no longer say "invite-only"; the `x402Fetch()` example uses `/api/v1/premium/market`.
+
+## 0.21.0 - 2026-11-29
+
+- `anchorAuditRecord()` takes `signer` (a Stellar Keypair or anything with `publicKey()` and `sign()`) and `signerId`: it signs `nirium-audit-v1:<content_sha256>` locally, sends only the public key and the signature, and throws if the node does not confirm the key in `attestedBy`. New exports `auditContentSha256()` and `attestAuditRecord()` for signing elsewhere. Works with stellar-sdk 17, whose `Keypair.sign()` returns a `Uint8Array`.
+- Docs for `record`, `txHash` and `tag`: the context of a payment goes inside `record`; `txHash`, `network` and `tag` are node metadata outside the hash and the signature.
+
+Known issue in 0.20.0 and 0.21.0: the MPP Charge client (`initMpp()` / `mppFetch()`) fails with `TypeError: prepared.toEnvelope(...).v1 is not a function`. It comes from `@stellar/mpp` 0.7.1, the latest release on npm, which still targets `@stellar/stellar-sdk` 15/16; upstream already moved to 17 on main (stellar/stellar-mpp-sdk#99, #102) but has not published it. x402, Audit Trail and Reporting are not affected. Until a fixed `@stellar/mpp` ships, use `nirium@0.19.8` with `@stellar/stellar-sdk@16` for MPP. Checked on testnet on 23 Nov 2026 (our own test payments, not usage): 0.20.0 + stellar-sdk 17.4.0 failed on MPP and paid over x402 (`85b41e0bade9bf5fc7656c12e50be1a67b7c593ae3c1ad0b6223cd8f84ca5e95`); 0.19.8 + stellar-sdk 16.4.1 paid over MPP (`4495861d68c78baae41f969ead2b0d8b79cfdf34055f7f908cb8beecdfcebecb`).
+
+## 0.20.0 - 2026-11-23
+
+Dependencies move to `@stellar/stellar-sdk` ^17.4.0 (was ^16.3.0) and `@x402/*` ^2.32.0 (was ^2.28.0), after Protocol 30 reached mainnet. `@x402/stellar` 2.32 already required stellar-sdk 17, so a fresh install of 0.19.8 carried two SDK copies; this release carries one.
+
+No change to the public API. The pre-sign policy hook, its `ctx.authorization` fields and the conformance kit behave as before; internally they moved to stellar-sdk 17's XDR accessors.
+
+If you pass your own `signer`: with stellar-sdk 17, `Keypair.sign()` returns a `Uint8Array`. Wrap it with `Buffer.from(...)` before `.toString('base64')`, or the `signedAuthEntry` is not valid base64. See Requirements in the README.
+
+Checked before release with real testnet payments to Nirium's own test endpoint (our own test, not usage), from a fresh install of the packed package: without a policy `820e84f056f7723c257fb2cf2e86f10f512828f48fd20e03b825009850713238`, with an ALLOW policy `415565cb7044dbe59cf73ea1bceaa3141a714fcfba56415d8e2f8a68eb274021`. Published 0.19.8 was checked the same way and also pays.
 
 ## 0.19.8 - 2026-11-22
 

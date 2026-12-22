@@ -20,7 +20,8 @@ import { execSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import express from 'express';
 import { Agent as NiriumAgent, x402Serve } from 'nirium';
-import { Keypair, StrKey } from '@stellar/stellar-sdk';
+import { Keypair, StrKey, Horizon, TransactionBuilder, Operation, Networks } from '@stellar/stellar-sdk';
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 
 function readCliVersion() {
     try {
@@ -179,14 +180,23 @@ program
     .option('--json', 'Output result as JSON')
     .option('--hash <hex>', 'Expected sha-256 of the evidence (hex, optional sha-256: prefix), for hash-only anchors')
     .option('--evidence <file>', 'Original evidence file; its sha-256 is compared with the anchored hash')
-    .option('--require-signature', 'Fail unless the document carries a valid agent signature (an unsigned record otherwise passes on its hash alone)')
-    .description('Independently verify IPFS audit document content hash & agent ed25519 signature')
+    .option('--allow-unsigned', 'Accept a document with no agent signature on its hash alone (integrity only: it does not say who declared it)')
+    .option('--require-signature', 'Default since 4.0.0 (kept so existing scripts keep working): fail unless the document carries a valid agent signature')
+    .option('--require-pq', 'Fail unless the document carries a valid post-quantum signature (pq, ML-DSA-65) whose key is the first one the signer registered on their own account, before the anchor')
+    .option('--seller-receipt <file>', "The seller's signed x402 receipt (JSON), to check it against the digest in the record")
+    .option('--response-body <file>', 'The response body you received, to check it against the digest in the record')
+    .option('--horizon <url>', 'Horizon used to look up the post-quantum key registration (default: from the document network)')
+    .description('Independently verify IPFS audit document content hash, agent ed25519 signature and, when present, its post-quantum (ML-DSA-65) signature')
     .action(async (cid, options) => {
-        let expectedHash;
+        let expectedHash, sellerReceipt, responseBody;
         try {
             if (options.hash && options.evidence) throw new Error('Use either --hash or --evidence, not both');
             if (options.hash) expectedHash = normalizeHashInput(options.hash);
             if (options.evidence) expectedHash = crypto.createHash('sha256').update(fs.readFileSync(options.evidence)).digest('hex');
+            if (options.sellerReceipt) {
+                try { sellerReceipt = JSON.parse(fs.readFileSync(options.sellerReceipt, 'utf8')); } catch (err) { throw new Error(`--seller-receipt: ${err.message}`); }
+            }
+            if (options.responseBody) responseBody = new Uint8Array(fs.readFileSync(options.responseBody));
         } catch (err) {
             console.error(`❌ ${err.message}`);
             process.exit(1);
@@ -204,7 +214,11 @@ program
         }
 
         const gateways = options.gateway.length > 0 ? options.gateway : DEFAULT_GATEWAYS;
-        const result = await fetchAndVerifyCid(cid, gateways, globalThis.fetch, { expectedHash, requireSignature: !!options.requireSignature, retries, timeoutMs });
+        if (options.allowUnsigned && options.requireSignature) {
+            console.error('❌ Use either --allow-unsigned or --require-signature, not both');
+            process.exit(1);
+        }
+        const result = await fetchAndVerifyCid(cid, gateways, globalThis.fetch, { expectedHash, requireSignature: !options.allowUnsigned, retries, timeoutMs, requirePq: !!options.requirePq, horizonUrl: options.horizon, sellerReceipt, responseBody });
         if (options.json) {
             console.log(JSON.stringify(result, null, 2));
         } else {
@@ -221,16 +235,55 @@ program
     .description('Anchor a sha-256 hash (or a small JSON record) to IPFS via an Audit Trail node')
     .option('--file <path>', 'Anchor the sha-256 of this file - the file itself is never uploaded')
     .option('--hash <hex>', 'sha-256 hex of your evidence (64 chars, optional sha-256: prefix)')
-    .option('--record <json>', 'Small JSON object (max 8KB) to anchor verbatim, e.g. \'{"order":"A-12"}\'')
-    .option('--tx <hash>', 'Transaction hash to associate with this anchor')
-    .option('--tag <tag>', 'Free-form label for this anchor')
-    .option('--sign', 'Attach an ed25519 attestation of which key produced this anchor')
+    .option('--record <json>', 'Small JSON object (max 8KB) to anchor verbatim, e.g. \'{"order":"A-12"}\'. Put what the payment or action was for here: only the record is covered by its hash and by --sign')
+    .option('--tx <hash>', 'Transaction hash to associate with this anchor. Node metadata: not covered by the hash or by --sign')
+    .option('--tag <tag>', 'Free-form label for this anchor. Node metadata: not covered by the hash or by --sign')
+    .option('--sign', 'Attach an ed25519 attestation of which key produced this anchor (signs the record or hash, not --tx or --tag)')
     .option('--key-env <VAR>', 'Environment variable holding the Stellar secret key to sign with (--sign only; default: the config store\'s secretKey)')
+    .option('--pq', 'Also sign with your post-quantum key (ML-DSA-65, from `nirium pq keygen`), over the same statement as --sign. Needs --sign')
+    .option('--pq-seed-env <VAR>', 'Environment variable holding the ML-DSA-65 seed (64 hex chars) to sign with. Implies --pq (default: the config store\'s pqSeed)')
     .option('-u, --url <url>', 'Agent URL', 'https://nirium-agent.fly.dev')
     .option('--save <file>', 'Save your own copy of the anchored document; its bytes give back the same CID if IPFS ever loses it')
     .option('--json', 'Output result as JSON')
     .action(async (options) => {
         await executeAnchorCommand(options);
+    });
+
+// --- COMMAND: pq ---
+const pqCommand = program
+    .command('pq')
+    .description('Post-quantum (ML-DSA-65) key for your receipts: create it, show its id, register it on your own Stellar account');
+
+pqCommand
+    .command('keygen')
+    .description('Create an ML-DSA-65 key and keep its seed in ~/.niriumrc.json (pqSeed). The seed is never printed')
+    .option('--force', 'Replace an existing pqSeed. Only the first key your account registers counts, so replacing a key that was already registered loses it for good')
+    .option('--json', 'Output result as JSON')
+    .action(async (options) => {
+        await executePqKeygenCommand(options);
+    });
+
+pqCommand
+    .command('id')
+    .description('Print the key id (sha-256 of the ML-DSA-65 public key) of your key: the value `nirium pq register` writes on your account')
+    .option('--pq-seed-env <VAR>', 'Environment variable holding the ML-DSA-65 seed (default: the config store\'s pqSeed)')
+    .option('--json', 'Output result as JSON')
+    .action(async (options) => {
+        await executePqIdCommand(options);
+    });
+
+pqCommand
+    .command('register')
+    .description('Register your post-quantum key on your own Stellar account (manage_data nirium-pq-v1 = key id). Once: only the first key an account registers counts')
+    .addOption(new Option('-n, --network <network>', 'Stellar network').choices(['stellar:testnet', 'stellar:pubnet']).default('stellar:testnet'))
+    .option('--key-env <VAR>', 'Environment variable holding the Stellar secret key of the account (default: the config store\'s secretKey)')
+    .option('--pq-seed-env <VAR>', 'Environment variable holding the ML-DSA-65 seed (default: the config store\'s pqSeed)')
+    .option('--horizon <url>', 'Horizon URL (default: from --network)')
+    .option('--fee <stroops>', 'Maximum fee for the transaction, in stroops', '1000')
+    .option('--yes-mainnet', 'Required with stellar:pubnet: the transaction is real and locks one base reserve of your own XLM until the entry is removed')
+    .option('--json', 'Output result as JSON')
+    .action(async (options) => {
+        await executePqRegisterCommand(options);
     });
 
 // --- COMMAND: cid ---
@@ -595,6 +648,11 @@ const SECRET_CONFIG_KEYS = {
         valid: (v) => typeof v === 'string' && v.length > 0,
         invalid: 'the facilitator API key is empty.',
     },
+    pqSeed: {
+        prompt: 'ML-DSA-65 seed (64 hex chars): ',
+        valid: (v) => /^[0-9a-fA-F]{64}$/.test(v),
+        invalid: 'not a 64-hex-char ML-DSA-65 seed.',
+    },
 };
 
 // Hidden prompt on a terminal, stdin otherwise. Never a process argument.
@@ -629,6 +687,7 @@ async function executeConfigCommand(action, key, value) {
         console.log(`   payTo:              ${currentConfig.payTo || '(not set)'}`);
         console.log(`   network:            ${currentConfig.network || '(default: stellar:testnet)'}`);
         console.log(`   facilitatorApiKey:  ${maskSecret(currentConfig.facilitatorApiKey)}`);
+        console.log(`   pqSeed:             ${currentConfig.pqSeed ? '(set, hidden)' : '(not set)'}`);
         return;
     }
 
@@ -638,7 +697,9 @@ async function executeConfigCommand(action, key, value) {
             process.exit(1);
         }
         const val = currentConfig[key];
-        if (key.toLowerCase().includes('secret') || key.toLowerCase().includes('key')) {
+        if (key === 'pqSeed') {
+            console.log(`${key}: ${val ? '(set, hidden)' : '(not set)'}`);
+        } else if (key.toLowerCase().includes('secret') || key.toLowerCase().includes('key')) {
             console.log(`${key}: ${maskSecret(val)}`);
         } else {
             console.log(`${key}: ${val || '(not set)'}`);
@@ -1655,7 +1716,276 @@ function verifyEd25519Signature(pubKeyGAddress, statement, signature) {
     }
 }
 
-function verifyAuditDocument(doc, cid, { expectedHash, requireSignature } = {}) {
+// Post-quantum signature (`pq`): ML-DSA-65 (NIST FIPS 204) over the same
+// statement as `agent`. Same rules as the node (services/pqAttestation.ts) and
+// the SDK (verifyPq): base64 key of 1,952 bytes, signature of 3,309 bytes.
+const PQ_PUBLIC_KEY_BYTES = 1952;
+const PQ_SIGNATURE_BYTES = 3309;
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+function verifyMlDsa65(pq, statement) {
+    try {
+        if (!pq || typeof pq !== 'object' || pq.alg !== 'ml-dsa-65') return false;
+        if (typeof pq.key !== 'string' || !BASE64_RE.test(pq.key)) return false;
+        if (typeof pq.signature !== 'string' || !BASE64_RE.test(pq.signature)) return false;
+        const pk = Buffer.from(pq.key, 'base64');
+        const sig = Buffer.from(pq.signature, 'base64');
+        if (pk.length !== PQ_PUBLIC_KEY_BYTES || sig.length !== PQ_SIGNATURE_BYTES) return false;
+        return ml_dsa65.verify(sig, Buffer.from(statement, 'utf8'), pk);
+    } catch {
+        return false;
+    }
+}
+
+// The pq key only says something about the signer if the signer's own account
+// registered it (manage_data `nirium-pq-v1` = sha-256 of the raw key) before the
+// receipt was anchored, while ed25519 was still safe. The ledger gives the date.
+// Only the account's FIRST registration counts: anyone holding the ed25519 key can
+// add one, so once ed25519 breaks an attacker could register a key of their own and
+// anchor after it. Failed transactions, other accounts' operations and deletions
+// (empty value) are skipped; overwriting or removing the entry later changes nothing.
+const PQ_REGISTRATION_KEY = 'nirium-pq-v1';
+const HORIZON_BY_NETWORK = { 'stellar:pubnet': 'https://horizon.stellar.org', 'stellar:testnet': 'https://horizon-testnet.stellar.org' };
+async function checkPqRegistration(doc, fetchFn, { horizonUrl, timeoutMs = 8000, maxPages = 25 } = {}) {
+    const account = doc.agent && doc.agent.key;
+    const base = (horizonUrl || HORIZON_BY_NETWORK[doc.network] || '').replace(/\/+$/, '');
+    if (!base) return { status: 'unknown', error: `No Horizon for network "${doc.network}" - pass --horizon <url>` };
+    const want = crypto.createHash('sha256').update(Buffer.from(doc.pq.key, 'base64')).digest('base64');
+    let url = `${base}/accounts/${account}/operations?order=asc&limit=200`;
+    try {
+        for (let page = 0; url && page < maxPages; page += 1) {
+            const res = await fetchFn(url, { signal: AbortSignal.timeout(timeoutMs) });
+            if (res.status === 404) return { status: 'not-found', horizon: base };
+            if (!res.ok) return { status: 'unknown', horizon: base, error: `Horizon answered ${res.status}` };
+            const body = await res.json();
+            const records = (body && body._embedded && body._embedded.records) || [];
+            const first = records.find((op) => op.type === 'manage_data' && op.name === PQ_REGISTRATION_KEY
+                && typeof op.value === 'string' && op.value !== ''
+                && op.transaction_successful !== false && op.source_account === account);
+            if (first) {
+                if (first.value !== want) {
+                    return { status: 'not-first', horizon: base, txHash: first.transaction_hash, registeredAt: first.created_at };
+                }
+                const before = typeof doc.anchoredAt === 'string' && Date.parse(first.created_at) < Date.parse(doc.anchoredAt);
+                return { status: before ? 'before-anchor' : 'after-anchor', horizon: base, txHash: first.transaction_hash, registeredAt: first.created_at };
+            }
+            if (records.length < 200) return { status: 'not-found', horizon: base };
+            url = body && body._links && body._links.next && body._links.next.href;
+        }
+        return { status: 'unknown', horizon: base, error: `account history longer than ${maxPages * 200} operations, not fully read` };
+    } catch (err) {
+        return { status: 'unknown', horizon: base, error: err?.message || String(err) };
+    }
+}
+
+// Receipt extensions v1 (docs/receipt-extensions-v1.md): the checks of checkReceiptExtensions() in
+// packages/sdk/src/receipt-extensions.ts, inlined like everything else in this file.
+// test/receipt-extensions.test.js runs the same vectors as the SDK.
+const RECEIPT_EXTENSIONS = 'nirium-receipt-extensions-v1';
+const LONE_SURROGATE = /\p{Cs}/u;
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
+const HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
+const isStr = (v) => typeof v === 'string' && v.length > 0;
+const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const onlyKeys = (o, allowed) => Object.keys(o).every((k) => allowed.includes(k));
+const sha256 = (v) => crypto.createHash('sha256').update(v).digest('hex');
+function canonicalJson(value) {
+    if (value === null)
+        return 'null';
+    switch (typeof value) {
+        case 'string':
+            if (LONE_SURROGATE.test(value))
+                throw new Error('canonicalJson: string has a lone surrogate');
+            return JSON.stringify(value);
+        case 'boolean':
+            return JSON.stringify(value);
+        case 'number':
+            if (!Number.isFinite(value))
+                throw new Error('canonicalJson: numbers must be finite');
+            return JSON.stringify(value);
+        case 'object': {
+            // Array.from, not map: map skips holes and would write `[,1]`.
+            if (Array.isArray(value))
+                return `[${Array.from(value, (v) => canonicalJson(v)).join(',')}]`;
+            const proto = Object.getPrototypeOf(value);
+            if (proto !== null && Object.getPrototypeOf(proto) !== null)
+                throw new Error('canonicalJson: only plain objects and arrays');
+            const obj = value;
+            const keys = Object.keys(obj).sort();
+            return `{${keys.map((k) => {
+                if (obj[k] === undefined)
+                    throw new Error(`canonicalJson: "${k}" is undefined`);
+                return `${canonicalJson(k)}:${canonicalJson(obj[k])}`;
+            }).join(',')}}`;
+        }
+        default:
+            throw new Error(`canonicalJson: ${typeof value} is not JSON`);
+    }
+}
+const ATTEMPT_FIELDS = ['amount', 'asset', 'from', 'network', 'nonce', 'resource', 'to'];
+function x402AttemptId(fields) {
+    const picked = {};
+    for (const k of ATTEMPT_FIELDS) {
+        if (!isStr(fields?.[k]))
+            throw new TypeError(`attempt: ${k} must be a non-empty string`);
+        picked[k] = fields[k];
+    }
+    return sha256(canonicalJson(picked));
+}
+const X402_DECISION_CODES = Object.freeze({
+    ASSET_NOT_ALLOWED: ['DENY'],
+    PAYTO_NOT_ALLOWED: ['DENY'],
+    PAYTO_MISMATCH: ['DENY'],
+    FEE_PAYER_NOT_ALLOWED: ['DENY'],
+    AMOUNT_OVER_LIMIT: ['DENY'],
+    NEEDS_APPROVAL: ['WAIT'],
+    OTHER: ['DENY', 'WAIT'],
+});
+function x402DecisionCodeProblem(outcome, code, evidence) {
+    if (code === undefined)
+        return evidence === undefined ? null : 'decision.evidence without decision.code';
+    const outcomes = isStr(code) && Object.hasOwn(X402_DECISION_CODES, code) ? X402_DECISION_CODES[code] : undefined;
+    if (!outcomes)
+        return `unknown decision.code ${JSON.stringify(code)}`;
+    if (!outcomes.includes(outcome))
+        return `decision.code ${code} does not go with outcome ${outcome}`;
+    if (code !== 'PAYTO_MISMATCH')
+        return evidence === undefined ? null : `decision.evidence only goes with PAYTO_MISMATCH, not ${code}`;
+    if (!isPlain(evidence))
+        return 'PAYTO_MISMATCH needs decision.evidence';
+    if (!onlyKeys(evidence, ['check', 'fetchedAt', 'host', 'source']))
+        return 'decision.evidence has unknown fields';
+    if (evidence.check !== 'x402payto1')
+        return `decision.evidence.check must be x402payto1, got ${JSON.stringify(evidence.check)}`;
+    if (!ISO_UTC.test(String(evidence.fetchedAt)) || Number.isNaN(Date.parse(evidence.fetchedAt)))
+        return 'decision.evidence.fetchedAt must be an ISO-8601 UTC time';
+    if (!HOST.test(String(evidence.host)))
+        return 'decision.evidence.host must be a lowercase host name';
+    if (evidence.source !== 'dns' && evidence.source !== 'site')
+        return 'decision.evidence.source must be dns or site';
+    return null;
+}
+function sellerReceiptPayload(receipt) {
+    if (!isPlain(receipt))
+        throw new Error('seller receipt is not an object');
+    if (receipt.format === 'eip712') {
+        if (!isPlain(receipt.payload))
+            throw new Error('eip712 receipt has no payload object');
+        return receipt.payload;
+    }
+    if (receipt.format !== 'jws')
+        throw new Error(`seller receipt format must be jws or eip712, got ${JSON.stringify(receipt.format)}`);
+    const parts = typeof receipt.signature === 'string' ? receipt.signature.split('.') : [];
+    if (parts.length !== 3 || !/^[A-Za-z0-9_-]+$/.test(parts[1]))
+        throw new Error('jws receipt signature is not a compact JWS');
+    if (receipt.payload !== undefined)
+        throw new Error('jws receipt must not carry a separate payload');
+    let payload;
+    try {
+        payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(parts[1], 'base64url')));
+    }
+    catch (e) {
+        throw new Error(`jws payload unreadable (${e.message})`);
+    }
+    if (!isPlain(payload))
+        throw new Error('jws payload is not an object');
+    return payload;
+}
+function sellerReceiptConflicts(payload, p) {
+    const out = [];
+    if (payload.version !== 1)
+        out.push(`payload.version ${JSON.stringify(payload.version)} is not 1`);
+    if (payload.network !== p.network)
+        out.push(`payload.network ${payload.network} != payment.network ${p.network}`);
+    if (payload.payer !== p.from)
+        out.push(`payload.payer ${payload.payer} != payment.from ${p.from}`);
+    if (payload.resourceUrl !== p.resource)
+        out.push(`payload.resourceUrl ${payload.resourceUrl} != payment.resource ${p.resource}`);
+    if (isStr(payload.transaction) && payload.transaction.toLowerCase() !== p.tx)
+        out.push(`payload.transaction ${payload.transaction} != payment.tx ${p.tx}`);
+    return out;
+}
+function bodyBytes(b) {
+    if (typeof b === 'string' || b instanceof Uint8Array)
+        return b;
+    if (Object.prototype.toString.call(b) === '[object ArrayBuffer]')
+        return new Uint8Array(b);
+    throw new TypeError('responseBody must be a string, a Uint8Array or an ArrayBuffer');
+}
+function checkReceiptExtensions(record, { sellerReceipt, responseBody } = {}) {
+    const checks = [];
+    if (!isPlain(record) || record.ext !== RECEIPT_EXTENSIONS)
+        return { present: false, ok: true, checks };
+    const add = (name, ok, detail = '') => checks.push({ name, ok, detail });
+    const attempt = (o) => { try {
+        return x402AttemptId(o);
+    }
+    catch (e) {
+        return `(${e.message})`;
+    } };
+    let canonical = false;
+    let why = 'keys are not in canonical order';
+    try {
+        canonical = canonicalJson(record) === JSON.stringify(record);
+    }
+    catch (e) {
+        why = e.message;
+    }
+    add('record is in canonical form (RFC 8785)', canonical, canonical ? '' : why);
+    const { payment, intent, decision, seller, response } = record;
+    const isPayment = isPlain(payment) && intent === undefined && decision === undefined;
+    const isDecision = isPlain(intent) && isPlain(decision) && payment === undefined;
+    add('record is one payment or one decision', isPayment || isDecision);
+    if (isDecision) {
+        add('intent.attempt == attempt(intent)', intent.attempt === attempt(intent), `record=${intent.attempt} computed=${attempt(intent)}`);
+        const problem = x402DecisionCodeProblem(decision.outcome, decision.code, decision.evidence);
+        add('decision.code is known and matches the outcome', problem === null, problem ?? '');
+    }
+    if (isPayment) {
+        add('payment.attempt == attempt(payment)', payment.attempt === attempt(payment), `record=${payment.attempt} computed=${attempt(payment)}`);
+        add('payment.tx is a transaction hash', HEX64.test(String(payment.tx)));
+    }
+    if (seller !== undefined) {
+        const shape = isPayment && isPlain(seller) && onlyKeys(seller, ['format', 'sha256'])
+            && (seller.format === 'jws' || seller.format === 'eip712') && HEX64.test(String(seller.sha256));
+        add('seller is { format: jws|eip712, sha256: 64 hex }, on a payment', shape);
+        if (shape && sellerReceipt === undefined) {
+            add('seller receipt digest (NOT checked: the receipt was not provided)', true, 'present, not checked');
+        }
+        else if (shape) {
+            let digest;
+            try {
+                digest = sha256(canonicalJson(sellerReceipt));
+            }
+            catch (e) {
+                digest = `(${e.message})`;
+            }
+            add('sha256(canonical(seller receipt)) == seller.sha256', digest === seller.sha256, `computed=${digest}`);
+            add('seller receipt format == seller.format', sellerReceipt?.format === seller.format);
+            let conflicts;
+            try {
+                conflicts = sellerReceiptConflicts(sellerReceiptPayload(sellerReceipt), payment);
+            }
+            catch (e) {
+                conflicts = [e.message];
+            }
+            add('seller receipt payload matches this payment (seller signature NOT checked)', conflicts.length === 0, conflicts.join('; '));
+        }
+    }
+    if (response !== undefined) {
+        const shape = isPayment && isPlain(response) && onlyKeys(response, ['sha256']) && HEX64.test(String(response.sha256));
+        add('response is { sha256: 64 hex }, on a payment', shape);
+        if (shape && responseBody === undefined)
+            add('response body hash (NOT checked: the body was not provided)', true, 'present, not checked');
+        else if (shape)
+            add('sha256(response body) == response.sha256', sha256(bodyBytes(responseBody)) === response.sha256);
+    }
+    return { present: true, ok: checks.every((c) => c.ok), checks };
+}
+
+// requireSignature defaults to true since 4.0.0 (same as the Action's
+// require-signature, nirium#569): an unsigned receipt only proves its bytes
+// match its hash, not who declared it. --allow-unsigned turns it off.
+function verifyAuditDocument(doc, cid, { expectedHash, requireSignature = true, sellerReceipt, responseBody } = {}) {
     const fail = (error) => ({ ok: false, verified: false, cid, hashMatch: false, hashStatus: 'mismatch', expectedHash: '', computedHash: '', signatureStatus: 'absent', error });
     if (!doc || typeof doc !== 'object') return fail('Invalid audit document format');
     const anchoredHash = typeof doc.content_sha256 === 'string' ? doc.content_sha256.toLowerCase() : '';
@@ -1698,19 +2028,34 @@ function verifyAuditDocument(doc, cid, { expectedHash, requireSignature } = {}) 
         signatureStatus = signatureScheme ? 'valid' : 'invalid';
     }
 
+    // `pq` is only meaningful next to a valid `agent`: its key is looked up on
+    // the agent's account. A `pq` that is present and does not check out fails
+    // the whole receipt, same as an invalid agent signature.
+    let pqStatus = 'absent';
+    if (doc.pq !== undefined) {
+        pqStatus = signatureStatus === 'valid' && verifyMlDsa65(doc.pq, statement) ? 'valid' : 'invalid';
+    }
+
     // A pass requires at least one check to have actually run and succeeded.
     // "No check failed" alone is true when both were skipped (hash unchecked,
     // signature absent), which is not the same as the evidence being verified.
-    const anyFailed = hashStatus === 'mismatch' || signatureStatus === 'invalid';
+    const extensions = checkReceiptExtensions(doc.record, { sellerReceipt, responseBody });
+    const anyFailed = hashStatus === 'mismatch' || signatureStatus === 'invalid' || pqStatus === 'invalid' || !extensions.ok;
     const anyPassed = hashStatus === 'match' || signatureStatus === 'valid';
-    // --require-signature (opt-in, same as the Action's require-signature
-    // input): an unsigned record otherwise passes on its hash alone, which also
-    // means a record changed, re-hashed and stripped of its signature passes.
+    // Unsigned: with --allow-unsigned a record passes on its hash alone, which
+    // also means a record changed, re-hashed and stripped of its signature
+    // passes. By default it does not.
     const signatureMissing = !!requireSignature && signatureStatus === 'absent';
+    const unbound = sellerReceipt !== undefined && doc.record?.seller === undefined ? '--seller-receipt was given, but this record binds no seller receipt.'
+        : sellerReceipt !== undefined && !extensions.present ? '--seller-receipt needs a record with receipt extensions v1.'
+        : responseBody !== undefined && (!extensions.present || doc.record?.response === undefined) ? '--response-body was given, but this record binds no response.'
+        : '';
     const ok = !anyFailed && anyPassed && !signatureMissing;
     return {
-        ok, verified: ok, cid, mode, hashMatch: hashStatus === 'match', hashStatus, expectedHash: anchoredHash, computedHash, providedHash: expectedHash || '', signatureStatus, signatureScheme, signerKey, statement, declaredStatement, agentId,
-        ...(signatureMissing && !anyFailed ? { error: 'Signature required (--require-signature), but this document has no agent signature.' } : {}),
+        ok, verified: ok, cid, mode, hashMatch: hashStatus === 'match', hashStatus, expectedHash: anchoredHash, computedHash, providedHash: expectedHash || '', signatureStatus, signatureScheme, signerKey, statement, declaredStatement, agentId, pqStatus, extensions,
+        // Asked to check a file the record does not bind: saying "passed" would mislead.
+        ...(!anyFailed && unbound ? { ok: false, verified: false, error: unbound } : {}),
+        ...(signatureMissing && !anyFailed && anyPassed ? { error: 'Not signed: the content matches its hash (integrity only), but no agent signature says who declared it. Pass --allow-unsigned to accept unsigned receipts.' } : {}),
     };
 }
 
@@ -1728,6 +2073,18 @@ async function fetchAndVerifyCid(cid, gateways = 'https://gateway.pinata.cloud',
     const sleep = opts.sleepFn || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     const BACKOFF_MS = 300;
 
+    // The gateway is not trusted to serve the bytes of the CID it was asked
+    // for: the CID is recomputed from the served bytes (cidV0OfSmallFile, the
+    // same check as `nirium cid`). Audit Trail returns CIDv0 (Qm...) only.
+    if (!/^Qm[1-9A-HJ-NP-Za-km-z]{44}$/.test(String(cid))) {
+        return {
+            ok: false, verified: false, cid, hashMatch: false, expectedHash: '', computedHash: '', signatureStatus: 'absent',
+            availability: 'invalid_cid',
+            error: 'Only CIDv0 (Qm...) CIDs, as the Audit Trail node returns them, can be checked against the served bytes',
+            attempts: [],
+        };
+    }
+
     const attempts = [];
     for (const gatewayUrl of list) {
         const url = `${gatewayUrl.replace(/\/$/, '')}/ipfs/${cid}`;
@@ -1743,8 +2100,32 @@ async function fetchAndVerifyCid(cid, gateways = 'https://gateway.pinata.cloud',
                     attempts.push({ gateway: gatewayUrl, attempt, status: res.status });
                     break; // a real error from this gateway - try the next one, not more retries here
                 }
-                const doc = await res.json();
-                return { ...verifyAuditDocument(doc, cid, opts), gateway: gatewayUrl, attempts: [...attempts, { gateway: gatewayUrl, attempt, status: 200 }] };
+                const bytes = Buffer.from(await res.arrayBuffer());
+                let served;
+                try {
+                    served = cidV0OfSmallFile(bytes);
+                } catch (err) {
+                    served = `unreadable (${err?.message || err})`;
+                }
+                if (served !== cid) {
+                    // Wrong bytes will not become right on a retry: next gateway.
+                    attempts.push({ gateway: gatewayUrl, attempt, status: 200, cidMismatch: true, error: `served bytes do not match the CID (they hash to ${served})` });
+                    break;
+                }
+                const doc = JSON.parse(bytes.toString('utf8'));
+                const result = { ...verifyAuditDocument(doc, cid, opts), cidMatch: true, gateway: gatewayUrl, attempts: [...attempts, { gateway: gatewayUrl, attempt, status: 200 }] };
+                if (result.pqStatus === 'valid') {
+                    result.pqRegistration = await checkPqRegistration(doc, fetchFn, { horizonUrl: opts.horizonUrl, timeoutMs });
+                }
+                // --require-pq: pass only with a valid pq whose key is the account's first and was registered before the anchor.
+                if (opts.requirePq && result.ok && !(result.pqStatus === 'valid' && result.pqRegistration?.status === 'before-anchor')) {
+                    result.ok = false;
+                    result.verified = false;
+                    result.error = result.pqStatus === 'absent'
+                        ? 'No post-quantum signature (pq) in this receipt, and --require-pq was given.'
+                        : 'The post-quantum key is not the first one the signer\'s account registered, before this receipt (see PQ KEY), and --require-pq was given.';
+                }
+                return result;
             } catch (err) {
                 attempts.push({ gateway: gatewayUrl, attempt, error: err?.message || String(err) });
                 break; // network-level failure (unreachable, timeout) - try the next gateway
@@ -1758,12 +2139,15 @@ async function fetchAndVerifyCid(cid, gateways = 'https://gateway.pinata.cloud',
     // which this reports distinctly so a caller doesn't read "not found
     // anywhere" as "the hash doesn't match" (it was never fetched at all).
     const allNotFound = attempts.length > 0 && attempts.every((a) => a.status === 404);
+    const cidMismatch = attempts.some((a) => a.cidMismatch);
     return {
-        ok: false, verified: false, cid, hashMatch: false, expectedHash: '', computedHash: '', signatureStatus: 'absent',
-        availability: allNotFound ? 'not_yet_available' : 'gateway_error',
+        ok: false, verified: false, cid, cidMatch: false, hashMatch: false, expectedHash: '', computedHash: '', signatureStatus: 'absent',
+        availability: allNotFound ? 'not_yet_available' : cidMismatch ? 'cid_mismatch' : 'gateway_error',
         error: allNotFound
             ? `CID not found on ${list.length} gateway(s) after ${retries} retr${retries === 1 ? 'y' : 'ies'} each - it may not be propagated yet, not necessarily wrong`
-            : `Could not fetch the CID from any of ${list.length} gateway(s) - see attempts for each failure`,
+            : cidMismatch
+                ? `No gateway served bytes that match the CID - a gateway served different content; see attempts`
+                : `Could not fetch the CID from any of ${list.length} gateway(s) - see attempts for each failure`,
         attempts,
     };
 }
@@ -1782,7 +2166,9 @@ function formatVerifyOutput(result) {
     if (result.hashStatus === undefined && result.error) {
         lines.push(result.availability === 'not_yet_available'
             ? `ℹ NOT YET AVAILABLE: ${result.error}`
-            : `❌ GATEWAY ERROR:     ${result.error}`);
+            : result.availability === 'cid_mismatch' || result.availability === 'invalid_cid'
+                ? `❌ CID:              ${result.error}`
+                : `❌ GATEWAY ERROR:     ${result.error}`);
         if (Array.isArray(result.attempts) && result.attempts.length > 0) {
             lines.push(`--------------------------------------------------`);
             lines.push('Attempts:');
@@ -1793,10 +2179,15 @@ function formatVerifyOutput(result) {
         lines.push(`--------------------------------------------------`);
         lines.push(result.availability === 'not_yet_available'
             ? `❌ NOT YET AVAILABLE (not a hash mismatch - try again shortly, or add --gateway for another source)`
-            : `❌ VERIFICATION FAILED (could not reach the content, not a hash mismatch)`);
+            : result.availability === 'cid_mismatch'
+                ? `❌ VERIFICATION FAILED (a gateway served content that is not this CID)`
+                : result.availability === 'invalid_cid'
+                    ? `❌ VERIFICATION FAILED (not a CIDv0)`
+                    : `❌ VERIFICATION FAILED (could not reach the content, not a hash mismatch)`);
         return lines.join('\n');
     }
 
+    if (result.cidMatch) lines.push(`✔ CID:         MATCH (recomputed from the bytes served by ${result.gateway})`);
     if (result.hashStatus === 'unchecked') {
         lines.push(`ℹ HASH:        NOT CHECKED (hash-only anchor: ${result.expectedHash.slice(0, 16)}...)`);
         lines.push(`   Pass --hash <hex> or --evidence <file> to compare it with your original evidence.`);
@@ -1822,6 +2213,30 @@ function formatVerifyOutput(result) {
         lines.push(`❌ SIGNATURE:   INVALID (Signature check failed for key ${result.signerKey})`);
     } else {
         lines.push(`ℹ SIGNATURE:   ABSENT (No agent attestation embedded)`);
+    }
+    if (result.pqStatus === 'valid') {
+        lines.push(`✔ PQ SIGNATURE: VALID (ML-DSA-65, NIST FIPS 204, same statement)`);
+        const reg = result.pqRegistration;
+        if (reg?.status === 'before-anchor') {
+            lines.push(`✔ PQ KEY:      REGISTERED by ${result.signerKey} on ${reg.registeredAt}, before the anchor (tx ${reg.txHash})`);
+        } else if (reg?.status === 'after-anchor') {
+            lines.push(`⚠ PQ KEY:      registered on ${reg.registeredAt}, AFTER this receipt (tx ${reg.txHash}): the pq signature does not protect this receipt`);
+        } else if (reg?.status === 'not-first') {
+            lines.push(`⚠ PQ KEY:      NOT THE ACCOUNT'S KEY: ${result.signerKey} registered a different post-quantum key first, on ${reg.registeredAt} (tx ${reg.txHash}). Only the first one counts, so the pq signature does not protect this receipt`);
+        } else if (reg?.status === 'not-found') {
+            lines.push(`⚠ PQ KEY:      NOT REGISTERED on ${result.signerKey}: the pq signature is not tied to the signer`);
+        } else if (reg) {
+            lines.push(`ℹ PQ KEY:      NOT CHECKED (${reg.error || 'Horizon unavailable'})`);
+        }
+    } else if (result.pqStatus === 'invalid') {
+        lines.push(`❌ PQ SIGNATURE: INVALID (ML-DSA-65 check failed, or no valid agent signature next to it)`);
+    }
+    if (result.extensions?.present) {
+        lines.push(result.extensions.ok ? `✔ EXTENSIONS:  VALID (receipt extensions v1)` : `❌ EXTENSIONS:  INVALID (receipt extensions v1)`);
+        for (const c of result.extensions.checks) {
+            if (!c.ok) lines.push(`   ❌ ${c.name}${c.detail ? `: ${c.detail}` : ''}`);
+            else if (c.name.includes('NOT checked')) lines.push(`   ℹ ${c.name}`);
+        }
     }
     lines.push(`--------------------------------------------------`);
     if (result.error) {
@@ -2001,6 +2416,10 @@ async function executeAnchorCommand(options) {
     if (agentAttestation === 'failed') return; // fail() already called and exited
     if (agentAttestation) body.agent = agentAttestation;
 
+    const pqAttestation = maybeBuildPqAttestation(options, body, agentAttestation, fail);
+    if (pqAttestation === 'failed') return; // fail() already called and exited
+    if (pqAttestation) body.pq = pqAttestation;
+
     let response;
     try {
         response = await fetch(`${options.url}/api/audit/log`, {
@@ -2027,6 +2446,14 @@ async function executeAnchorCommand(options) {
         return;
     }
 
+    // Same rule as the SDK's anchorAuditRecord({ pqSigner }): a node that does not
+    // confirm the pq block (one that predates pq) anchored the receipt without it.
+    if (body.pq && data?.pqAttested !== true) {
+        fail(`The node anchored ${data?.cid || 'the receipt'} but did not confirm the post-quantum signature (no pqAttested), `
+            + 'so that receipt carries no pq block. The node may predate post-quantum support.');
+        return;
+    }
+
     const saved = options.save ? await saveReceiptCopy(data, options.save) : undefined;
     if (saved && !saved.saved) process.exitCode = 1;
 
@@ -2040,6 +2467,7 @@ async function executeAnchorCommand(options) {
     console.log(`   Content sha256: ${data.content_sha256}`);
     if (data.gatewayUrl) console.log(`   Gateway URL:    ${data.gatewayUrl}`);
     if (data.attestedBy) console.log(`   Attested by:    ${data.attestedBy}`);
+    if (data.pqAttested) console.log(`   Post-quantum:   ML-DSA-65 signature stored (key id ${pqKeyIdHex(Buffer.from(body.pq.key, 'base64'))})`);
     console.log(`   Anchored at:    ${data.anchoredAt}`);
     if (saved?.saved) {
         console.log(`   Saved copy:     ${saved.path} (gives back ${saved.cid})`);
@@ -2095,6 +2523,253 @@ async function maybeBuildAgentAttestation(options, body, fail) {
     const signature = Buffer.from(keypair.sign(Buffer.from(statement, 'utf8'))).toString('base64');
 
     return { key: keypair.publicKey(), signature };
+}
+
+// ═══════════════════════════════════════════════════════════════
+// pq — post-quantum (ML-DSA-65) key: keygen, id, register, and the
+// `anchor --pq` signature. Same statement as --sign, same registration
+// rule as `verify` (manage_data nirium-pq-v1 = sha-256 of the raw key,
+// only the account's first registration counts).
+// ═══════════════════════════════════════════════════════════════
+
+const PQ_SEED_RE = /^[0-9a-fA-F]{64}$/;
+
+function pqKeysFromSeed(seedHex) {
+    const { publicKey, secretKey } = ml_dsa65.keygen(new Uint8Array(Buffer.from(seedHex, 'hex')));
+    return { publicKey, secretKey };
+}
+
+function pqKeyIdHex(publicKey) {
+    return crypto.createHash('sha256').update(Buffer.from(publicKey)).digest('hex');
+}
+
+function jsonAwareFail(options) {
+    return (error, hint) => {
+        if (options.json) {
+            console.log(JSON.stringify({ ok: false, error, ...(hint ? { hint } : {}) }));
+        } else {
+            console.error(`❌ Error: ${error}${hint ? `\n   ${hint}` : ''}`);
+        }
+        process.exit(1);
+    };
+}
+
+// The seed (64 hex chars) from --pq-seed-env or the config store, or 'failed'
+// after fail(). The seed is a secret: it is never printed and never sent.
+function resolvePqSeed(options, fail) {
+    let seed;
+    let from;
+    if (options.pqSeedEnv !== undefined) {
+        from = `--pq-seed-env ${options.pqSeedEnv}`;
+        seed = process.env[options.pqSeedEnv];
+        if (!seed) {
+            fail(`${from} is not set (or is empty) in the environment.`);
+            return 'failed';
+        }
+    } else {
+        from = 'the config store (pqSeed)';
+        seed = loadConfig().pqSeed;
+        if (!seed) {
+            fail('No post-quantum key: run `nirium pq keygen` once, or pass --pq-seed-env <VAR> with a 64-hex-char ML-DSA-65 seed.');
+            return 'failed';
+        }
+    }
+    seed = String(seed).trim();
+    if (!PQ_SEED_RE.test(seed)) {
+        fail(`The post-quantum seed in ${from} is not 64 hex characters.`);
+        return 'failed';
+    }
+    return seed.toLowerCase();
+}
+
+// The `pq` block for the request body, undefined without --pq/--pq-seed-env,
+// or 'failed' after fail(). Signs the same statement as --sign, locally.
+function maybeBuildPqAttestation(options, body, agentAttestation, fail) {
+    if (!options.pq && options.pqSeedEnv === undefined) return undefined;
+    if (!agentAttestation) {
+        fail('--pq needs --sign: the node takes a post-quantum signature only next to an ed25519 one, '
+            + 'from the account that registered the key.');
+        return 'failed';
+    }
+    const seed = resolvePqSeed(options, fail);
+    if (seed === 'failed') return 'failed';
+    const keys = pqKeysFromSeed(seed);
+    const contentSha = body.hash
+        ? body.hash
+        : crypto.createHash('sha256').update(JSON.stringify(body.record)).digest('hex');
+    const msg = Buffer.from(`nirium-audit-v1:${contentSha}`, 'utf8');
+    const signature = ml_dsa65.sign(msg, keys.secretKey);
+    if (!ml_dsa65.verify(signature, msg, keys.publicKey)) {
+        fail('--pq: the post-quantum signature did not verify locally. Nothing was sent.');
+        return 'failed';
+    }
+    return {
+        alg: 'ml-dsa-65',
+        key: Buffer.from(keys.publicKey).toString('base64'),
+        signature: Buffer.from(signature).toString('base64'),
+    };
+}
+
+async function executePqKeygenCommand(options) {
+    const fail = jsonAwareFail(options);
+    const config = loadConfig();
+    if (config.pqSeed && !options.force) {
+        fail('A post-quantum key already exists in ~/.niriumrc.json (pqSeed). Only the first key your account registers counts, so keep it. '
+            + 'Pass --force only if that key was never registered.');
+        return;
+    }
+    const seed = crypto.randomBytes(32).toString('hex');
+    const keyId = pqKeyIdHex(pqKeysFromSeed(seed).publicKey);
+    saveConfig({ ...config, pqSeed: seed });
+    if (options.json) {
+        console.log(JSON.stringify({ ok: true, alg: 'ml-dsa-65', keyId, stored: CONFIG_FILE }, null, 2));
+        return;
+    }
+    console.log('✅ Post-quantum key created (ML-DSA-65, NIST FIPS 204)');
+    console.log(`   Key id:   ${keyId}  (sha-256 of the public key)`);
+    console.log(`   Stored:   ${CONFIG_FILE} (pqSeed, file mode 600). The 32-byte seed rebuilds the key: back up that file.`);
+    console.log('\n   Next: register it on your Stellar account, once: nirium pq register');
+}
+
+async function executePqIdCommand(options) {
+    const fail = jsonAwareFail(options);
+    const seed = resolvePqSeed(options, fail);
+    if (seed === 'failed') return;
+    const keyId = pqKeyIdHex(pqKeysFromSeed(seed).publicKey);
+    if (options.json) {
+        console.log(JSON.stringify({ ok: true, alg: 'ml-dsa-65', keyId }, null, 2));
+        return;
+    }
+    console.log(`ml-dsa-65 key id: ${keyId}`);
+}
+
+// The account's first successful nirium-pq-v1 registration, read from Horizon.
+// { status: 'found', value, txHash, registeredAt } | { status: 'none' }
+// | { status: 'no-account' } | { status: 'unknown', error }
+async function findFirstPqRegistration(base, account, fetchFn, { timeoutMs = 8000, maxPages = 25 } = {}) {
+    let url = `${base}/accounts/${account}/operations?order=asc&limit=200`;
+    try {
+        for (let page = 0; url && page < maxPages; page += 1) {
+            const res = await fetchFn(url, { signal: AbortSignal.timeout(timeoutMs) });
+            if (res.status === 404) return { status: 'no-account' };
+            if (!res.ok) return { status: 'unknown', error: `Horizon answered ${res.status}` };
+            const body = await res.json();
+            const records = (body && body._embedded && body._embedded.records) || [];
+            const first = records.find((op) => op.type === 'manage_data' && op.name === PQ_REGISTRATION_KEY
+                && typeof op.value === 'string' && op.value !== ''
+                && op.transaction_successful !== false && op.source_account === account);
+            if (first) return { status: 'found', value: first.value, txHash: first.transaction_hash, registeredAt: first.created_at };
+            if (records.length < 200) return { status: 'none' };
+            url = body && body._links && body._links.next && body._links.next.href;
+        }
+        return { status: 'unknown', error: `account history longer than ${maxPages * 200} operations, not fully read` };
+    } catch (err) {
+        return { status: 'unknown', error: err?.message || String(err) };
+    }
+}
+
+async function executePqRegisterCommand(options) {
+    const fail = jsonAwareFail(options);
+    const network = options.network;
+    const passphrase = network === 'stellar:pubnet' ? Networks.PUBLIC : Networks.TESTNET;
+    if (network === 'stellar:pubnet' && !options.yesMainnet) {
+        fail('Registering on stellar:pubnet is a real transaction and locks one base reserve of your own XLM until the entry is removed. '
+            + 'Pass --yes-mainnet to confirm. Nothing was sent.');
+        return;
+    }
+    const fee = Number(options.fee);
+    if (!Number.isInteger(fee) || fee < 100) {
+        fail(`--fee must be a whole number of stroops, 100 or more (got "${options.fee}").`);
+        return;
+    }
+
+    let secretKey;
+    if (options.keyEnv !== undefined) {
+        secretKey = process.env[options.keyEnv];
+        if (!secretKey) {
+            fail(`--key-env ${options.keyEnv} is not set (or is empty) in the environment.`);
+            return;
+        }
+    } else {
+        secretKey = loadConfig().secretKey;
+        if (!secretKey) {
+            fail('pq register needs the account\'s key: run `nirium config set secretKey`, or pass --key-env <VAR>.');
+            return;
+        }
+    }
+    let keypair;
+    try {
+        keypair = Keypair.fromSecret(secretKey);
+    } catch (err) {
+        fail(`invalid Stellar secret key - ${err?.message || String(err)}`);
+        return;
+    }
+
+    const seed = resolvePqSeed(options, fail);
+    if (seed === 'failed') return;
+    const keyId = pqKeyIdHex(pqKeysFromSeed(seed).publicKey);
+    const wanted = Buffer.from(keyId, 'hex').toString('base64');
+    const account = keypair.publicKey();
+    const base = (options.horizon || HORIZON_BY_NETWORK[network]).replace(/\/+$/, '');
+
+    const first = await findFirstPqRegistration(base, account, globalThis.fetch);
+    if (first.status === 'unknown') {
+        fail(`Could not read ${account}'s history on ${base}: ${first.error}. Nothing was sent.`);
+        return;
+    }
+    if (first.status === 'no-account') {
+        fail(`Account ${account} does not exist on ${network}. Fund it first. Nothing was sent.`);
+        return;
+    }
+    if (first.status === 'found') {
+        if (first.value !== wanted) {
+            fail(`${account} already registered a different post-quantum key first (tx ${first.txHash}, ${first.registeredAt}). `
+                + 'Only the first key counts, so registering this one would not protect your receipts. Nothing was sent.');
+            return;
+        }
+        const result = { ok: true, alreadyRegistered: true, account, network, keyId, txHash: first.txHash, registeredAt: first.registeredAt };
+        if (options.json) {
+            console.log(JSON.stringify(result, null, 2));
+            return;
+        }
+        console.log('✅ Already registered: this is the account\'s first post-quantum key');
+        console.log(`   Account:        ${account}`);
+        console.log(`   Key id:         ${keyId}`);
+        console.log(`   Registered at:  ${first.registeredAt} (tx ${first.txHash})`);
+        return;
+    }
+
+    let submitted;
+    let registeredAt;
+    try {
+        const server = new Horizon.Server(base, { allowHttp: base.startsWith('http://') });
+        const source = await server.loadAccount(account);
+        const tx = new TransactionBuilder(source, { fee: String(fee), networkPassphrase: passphrase })
+            .addOperation(Operation.manageData({ name: PQ_REGISTRATION_KEY, value: Buffer.from(keyId, 'hex') }))
+            .setTimeout(120)
+            .build();
+        tx.sign(keypair);
+        submitted = await server.submitTransaction(tx);
+        const txRes = await globalThis.fetch(`${base}/transactions/${submitted.hash}`, { signal: AbortSignal.timeout(8000) });
+        if (txRes.ok) registeredAt = (await txRes.json()).created_at;
+    } catch (err) {
+        const codes = err?.response?.data?.extras?.result_codes;
+        fail(`The registration transaction failed: ${codes ? JSON.stringify(codes) : (err?.message || String(err))}`);
+        return;
+    }
+
+    const result = { ok: true, alreadyRegistered: false, account, network, keyId, txHash: submitted.hash, ledger: submitted.ledger, registeredAt: registeredAt || null };
+    if (options.json) {
+        console.log(JSON.stringify(result, null, 2));
+        return;
+    }
+    console.log('✅ Post-quantum key registered on your account');
+    console.log(`   Account:        ${account} (${network})`);
+    console.log(`   Key id:         ${keyId}`);
+    console.log(`   Transaction:    ${submitted.hash}${submitted.ledger ? ` (ledger ${submitted.ledger})` : ''}`);
+    if (registeredAt) console.log(`   Registered at:  ${registeredAt}`);
+    console.log('\n   Receipts you anchor from now on with `nirium anchor --sign --pq` carry a pq signature that');
+    console.log('   `nirium verify --require-pq` accepts. Keep the seed: a key registered later does not count.');
 }
 
 // ═══════════════════════════════════════════════════════════════

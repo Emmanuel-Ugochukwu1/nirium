@@ -2,7 +2,41 @@
 
 All notable changes to the `nirium-mcp` package are documented here.
 
-## Unreleased
+## 0.10.1 - 2026-12-16
+
+- README only, so the npm page shows the README updated in #620 (receipt extensions from nirium 0.25.0, current versions). No code change.
+
+## 0.10.0 - 2026-12-08
+
+- `anchor_audit_record` takes `pq: true` (with `sign: true`): it also signs `nirium-audit-v1:<content_sha256>` with ML-DSA-65 (NIST FIPS 204) using the seed in the new `NIRIUM_PQ_SEED` variable, and returns an error if the node does not confirm `pqAttested`. Only the public key and the signature are sent. Register the key once with `nirium pq register` (nirium-cli 4.2.0). Adds `@noble/post-quantum`. Same 9 tools.
+- Live check on testnet, 8 Dec 2026: registration `a6e2c658…`, receipt `Qmf93QKr…`, `nirium verify --require-pq` passed.
+
+## 0.9.1 - 2026-12-08
+
+- README only: the MPP known issue named 0.6.13 as if it were the current version; it says the issue is still open. No code change.
+
+## 0.9.0 - 2026-12-03
+
+- Removed the tools whose node routes answer `410`: `start_loop`, `execute_demo`, `get_premium_signals`, `execute_paid_strategy`, `get_mpp_signals`, and the treasury tools `deploy_treasury_vault`, `deposit_to_treasury_vault`, `build_treasury_rebalance` and `execute_treasury_rebalance`. Treasury was tested only with the team's own funds and discontinued on 30 Nov 2026; the signals and strategy routes went with it.
+- The treasury exits stay: `withdraw_from_treasury_vault`, `set_treasury_rebalance_manager` and `submit_treasury_tx`, plus the four read tools, still behind `NIRIUM_MCP_TREASURY=1` and testnet only. The server lists 9 tools by default and 16 with treasury on.
+- Tool descriptions no longer say "invite-only"; `get_reporting_summary` describes x402 receipts and anchors.
+
+## 0.8.0 - 2026-11-29
+
+- `anchor_audit_record` takes `sign: true` (and an optional `agentId`): it signs `nirium-audit-v1:<content_sha256>` with `STELLAR_SECRET_KEY`, so the receipt names the declaring key. Off by default, since it publishes that public key. Without the key nothing is anchored; if the node does not confirm the same key in `attestedBy`, the tool returns an error.
+- The tool description now tells the agent to put the context (order or quote id, amount, asset, approver, request served) inside `record`, because `txHash`, `network` and `tag` are outside the hash and the signature.
+
+## 0.7.0 - 2026-11-28
+
+- Treasury tools (the eleven DeFindex vault tools) are off by default and testnet-only. Set `NIRIUM_MCP_TREASURY=1` to load them on testnet; they never load with `STELLAR_NETWORK=mainnet`, where the treasury node is paused. Without the variable the server lists 14 tools instead of 25. `createNiriumMcpServer({ treasury: true })` does the same in code, and still never on mainnet. `get_wallet_info` reports the state as `treasuryTools`.
+- `mcpName` in package.json and a `server.json`, to list the server in the MCP Registry as `io.github.nirium-protocol/nirium-mcp`.
+- Package description: receipts, Reporting and x402; treasury is no longer in it.
+
+Known issue in 0.6.13: the `get_mpp_*` tools go through `@stellar/mpp` 0.7.1, which does not support `@stellar/stellar-sdk` 17 yet; the same client fails in `nirium` 0.20.0 with `toEnvelope(...).v1 is not a function` (checked on testnet on 23 Nov 2026). The tools were not re-run on 0.6.13. Use `nirium-mcp@0.6.12` if you need MPP until a fixed `@stellar/mpp` is published. The x402 tools are not affected.
+
+## 0.6.13 - 2026-11-23
+
+Dependencies move to `@stellar/stellar-sdk` ^17.4.0 and `@x402/*` ^2.32.0 (Protocol 30 is on mainnet; `@x402/stellar` 2.32 requires stellar-sdk 17). No tool or behavior change.
 
 ## 0.6.12 - 2026-11-22
 

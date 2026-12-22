@@ -24,6 +24,10 @@ A receipt is for what the ledger doesn't hold:
   GET /signals, request r-123, response delivered".
 - **A policy decision**, including a payment the agent refused and never
   signed. No transaction exists for that, so the ledger has nothing to show.
+  The same goes for one it held until a person approved it.
+- **Several parties**, each signing its own part with its own key, so a missing
+  or out-of-order step can be detected
+  ([example](../examples/build-logistics-checkpoints)).
 - **Records that never touch the chain**: a partner's exchange-rate quote, the
   evidence behind an escrow release, the invoice or order being paid, which
   version of the terms a user accepted.
@@ -66,6 +70,14 @@ A receipt is an integrity seal: it shows the record hasn't changed since it
 was anchored and, if signed, who declared it. It does not prove the record is
 true, and it is not notarization or legal proof.
 
+## What if a receipt was wrong?
+
+It can't be edited, so you anchor a second one that names the first by CID and
+hash, says what changed and why, and is signed with the same key. Both stay
+visible ([example](../examples/build-correction-receipt)). The limit: someone
+who holds only the first CID can't tell that a correction exists, so the issuer
+has to share the whole chain.
+
 ## What if Nirium goes away?
 
 Receipts stay checkable without us. The record lives on IPFS under its CID,
@@ -75,10 +87,11 @@ a dedicated Filebase gateway and falls back to Pinata, ipfs.io and dweb.link.
 What would stop is new anchoring through our API.
 
 One limit: a document stays on IPFS only while someone pins it. Today we pin
-every receipt on Pinata. A second copy on Filebase is built and deployed, but
-it is not active: Filebase's pinning API needs a paid plan, and that account
-is still on the free one (checked 21 Nov 2026). `GET /api/audit/info` reports
-which copies are live.
+every receipt on Pinata and send a second copy to Filebase. On 21 Nov 2026 that
+second copy was not yet active, because Filebase's pinning API needs a paid plan
+and the account was on the free one. On 21 Dec 2026, `GET /api/audit/info` on the
+mainnet node showed the Filebase copy active, with the last copy accepted that
+day. The same endpoint always reports which copies are live.
 
 So keep your own copy. The anchor response includes the exact `document` that
 was pinned; `nirium anchor --save receipt.json` writes it for you. The CID is

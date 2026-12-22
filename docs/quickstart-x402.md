@@ -4,7 +4,7 @@ This quickstart shows how an agent or script pays a Nirium x402 endpoint from Ty
 
 ## What You Need
 
-- Node.js >=22.12.0 - `@stellar/stellar-sdk` 16.x (a dependency of `nirium`) requires it; an older Node silently resolves an incompatible older SDK instead of failing.
+- Node.js >=22.12.0 - `@stellar/stellar-sdk` 17.x (a dependency of `nirium`) requires it; an older Node silently resolves an incompatible older SDK instead of failing.
 - A Stellar testnet account with XLM (from Friendbot), a USDC trustline and testnet USDC from [faucet.circle.com](https://faucet.circle.com). Use a throwaway testnet account only. The steps are in the [Spanish guide, section 2](./es/quickstart-x402.md#2-crear-y-financiar-una-clave-stellar); the commands are the same.
 - A clean project where you can install `nirium`.
 
@@ -118,11 +118,9 @@ npx tsx charge-agent.ts
 
 | Endpoint | Method | Price | Network |
 | --- | --- | --- | --- |
-| `/api/v1/premium/signals` | GET | 0.02 USDC | Testnet only |
 | `/api/v1/premium/market` | GET | 0.05 USDC | Testnet and mainnet |
-| `/api/v1/premium/execute` | POST | 0.25 USDC | Testnet only |
 
-Prices read from each endpoint's live `402` challenge on 22 Nov 2026. On mainnet, `signals` and `execute` answer `501`.
+Prices read from each endpoint's live `402` challenge on 21 Dec 2026 (testnet and mainnet both ask 0.05 USDC). `/premium/signals` and `/premium/execute` were archived on 30 Nov 2026 and answer `410` without charging.
 
 ## Python / LangChain
 

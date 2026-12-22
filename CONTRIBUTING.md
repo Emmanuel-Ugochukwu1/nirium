@@ -10,7 +10,7 @@ Thank you for your interest in contributing. This repository holds the open-sour
 
 ### Prerequisites
 
-- Node.js >=22.12.0 (`@stellar/stellar-sdk` 16.x requires it)
+- Node.js >=22.12.0 (`@stellar/stellar-sdk` 17.x requires it)
 - Python 3.10+ (for `packages/sdk-python`)
 - Git
 
@@ -70,7 +70,7 @@ Reviewers will not follow up for missing context - include a clear description o
 
 ### Stellar Wave issues (Drips)
 
-Issues labeled [`Stellar Wave`](https://github.com/nirium-protocol/nirium/issues?q=label%3A%22Stellar+Wave%22) are part of [Stellar Wave](https://www.drips.network/wave). Apply on Drips with a short plan; we assign by merit, usually one issue at a time until you have a merged PR here. Each issue lists its own "Done when" and evidence. In short:
+Issues labeled [`Stellar Wave`](https://github.com/nirium-protocol/nirium/issues?q=label%3A%22Stellar+Wave%22) are part of [Stellar Wave](https://www.drips.network/wave). Wave 11 closed on 25 Nov 2026; the next dates are on Drips, and issues still open can be applied for again then. Apply on Drips with a short plan; we assign by merit, usually one issue at a time until you have a merged PR here. Each issue lists its own "Done when" and evidence. In short:
 
 - Use your **own** testnet keys (Friendbot is fine). Never ask for, or use, a key or funds from us.
 - Put the transaction hashes and receipt CIDs from your own run in the README, and a short screen recording in the PR.
@@ -78,7 +78,7 @@ Issues labeled [`Stellar Wave`](https://github.com/nirium-protocol/nirium/issues
 
 Only merged work counts. The running list is in [EVIDENCE.md](EVIDENCE.md), section 14.
 
-Questions about an issue, or want to show what you are building? Join the community on [Telegram](https://t.me/+SbqIpneqUZc2NjJh) or [Discord](https://discord.gg/gAAznKrSQZ), and follow [@Niriumstellar on X](https://x.com/Niriumstellar). New Wave issues and updates are posted there too. Applications and assignments still happen on Drips, and reviews on GitHub.
+Questions about an issue, or want to show what you are building? Join the community on [Telegram](https://t.me/niriumprotocol) or [Discord](https://discord.gg/gAAznKrSQZ), and follow [@Niriumstellar on X](https://x.com/Niriumstellar). New Wave issues and updates are posted there too. Applications and assignments still happen on Drips, and reviews on GitHub.
 
 ### Commit Convention
 

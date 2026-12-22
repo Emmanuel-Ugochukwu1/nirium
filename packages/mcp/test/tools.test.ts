@@ -85,7 +85,7 @@ const mockPaidFetch: typeof fetch = async (input, init) => {
     return createMockResponse({ paid: true, facilitator: 'mock-signer', signals: [{ token: 'USDC' }] });
 };
 
-// All 25 registered tools with sample valid arguments for testing
+// All 16 registered tools with sample valid arguments for testing
 const TOOL_DEFINITIONS: Record<string, { validArgs: Record<string, unknown>; invalidArgs: Record<string, unknown> }> = {
     get_market_state: {
         validArgs: {},
@@ -95,29 +95,13 @@ const TOOL_DEFINITIONS: Record<string, { validArgs: Record<string, unknown>; inv
         validArgs: {},
         invalidArgs: {},
     },
-    start_loop: {
-        validArgs: { minProfitPercentage: 0.5, maxBaseFee: 200 },
-        invalidArgs: { minProfitPercentage: 'invalid-string' },
-    },
     stop_loop: {
         validArgs: {},
         invalidArgs: {},
     },
-    execute_demo: {
-        validArgs: { strategy: 'flash-loan-arb', asset: 'XLM-USDC' },
-        invalidArgs: { strategy: 12345 }, // invalid type
-    },
-    get_premium_signals: {
-        validArgs: { count: 10 },
-        invalidArgs: { count: 'not-a-number' },
-    },
     get_premium_market: {
         validArgs: {},
         invalidArgs: {},
-    },
-    execute_paid_strategy: {
-        validArgs: { strategy: 'blend-yield', asset: 'USDC', params: { amount: '100' } },
-        invalidArgs: { strategy: 42 }, // invalid type
     },
     get_wallet_info: {
         validArgs: {},
@@ -134,10 +118,6 @@ const TOOL_DEFINITIONS: Record<string, { validArgs: Record<string, unknown>; inv
     get_reporting_summary: {
         validArgs: { from: '2026-01-01', to: '2026-02-01', network: 'testnet' },
         invalidArgs: { network: 'unsupported-network-xyz' }, // invalid enum
-    },
-    get_mpp_signals: {
-        validArgs: { count: 5 },
-        invalidArgs: { count: 'bad' },
     },
     get_mpp_market: {
         validArgs: {},
@@ -159,25 +139,6 @@ const TOOL_DEFINITIONS: Record<string, { validArgs: Record<string, unknown>; inv
         validArgs: { strategyId: 'CSTRAT123456789' },
         invalidArgs: { strategyId: 12345 }, // invalid type
     },
-    deploy_treasury_vault: {
-        validArgs: {
-            manager: 'GMANAGER123',
-            caller: 'GCALLER123',
-            name: 'Yield Vault',
-            symbol: 'YVLT',
-            assets: [
-                {
-                    address: 'CASSET123',
-                    strategies: [{ address: 'CSTRAT123', name: 'Blend' }],
-                },
-            ],
-        },
-        invalidArgs: { manager: 'GMANAGER123' }, // missing required fields: caller, name, symbol, assets
-    },
-    deposit_to_treasury_vault: {
-        validArgs: { vault: 'CVAULT123', from: 'GFROM123', amounts: ['10000000'] },
-        invalidArgs: { vault: 'CVAULT123', from: 'GFROM123', amounts: [] }, // amounts min(1) violation
-    },
     withdraw_from_treasury_vault: {
         validArgs: { vault: 'CVAULT123', from: 'GFROM123', shares: '500' },
         invalidArgs: { vault: 12345 }, // invalid type
@@ -186,20 +147,6 @@ const TOOL_DEFINITIONS: Record<string, { validArgs: Record<string, unknown>; inv
         validArgs: { vault: 'CVAULT123', manager: 'GMANAGER123', rebalanceManager: 'GNEWREBALANCE123' },
         invalidArgs: { vault: 'CVAULT123' }, // missing manager & rebalanceManager
     },
-    build_treasury_rebalance: {
-        validArgs: {
-            vault: 'CVAULT123',
-            instructions: [{ kind: 'Invest', strategy: 'CSTRAT123', amount: '1000000' }],
-        },
-        invalidArgs: { vault: 'CVAULT123', instructions: [] }, // min(1) instructions violation
-    },
-    execute_treasury_rebalance: {
-        validArgs: {
-            vault: 'CVAULT123',
-            instructions: [{ kind: 'Unwind', strategy: 'CSTRAT123', amount: '500000' }],
-        },
-        invalidArgs: { vault: 'CVAULT123', instructions: [] }, // min(1) instructions violation
-    },
     submit_treasury_tx: {
         validArgs: { xdr: 'AAAA...signedXdr' },
         invalidArgs: { xdr: 99999 }, // invalid type
@@ -207,11 +154,11 @@ const TOOL_DEFINITIONS: Record<string, { validArgs: Record<string, unknown>; inv
 };
 
 test('Nirium MCP Server: verifies tool registry completeness', () => {
-    const server = createNiriumMcpServer({ fetchFn: mockAgentApiFetch });
+    const server = createNiriumMcpServer({ treasury: true, fetchFn: mockAgentApiFetch });
     const tools = (server as any)._registeredTools;
 
     const registeredNames = Object.keys(tools);
-    assert.equal(registeredNames.length, 25, `Expected exactly 25 tools, found ${registeredNames.length}`);
+    assert.equal(registeredNames.length, 16, `Expected exactly 16 tools, found ${registeredNames.length}`);
 
     const expectedNames = Object.keys(TOOL_DEFINITIONS);
     for (const name of expectedNames) {
@@ -222,7 +169,7 @@ test('Nirium MCP Server: verifies tool registry completeness', () => {
 });
 
 test('Nirium MCP Server: checks input schema validation for every tool', () => {
-    const server = createNiriumMcpServer({ fetchFn: mockAgentApiFetch });
+    const server = createNiriumMcpServer({ treasury: true, fetchFn: mockAgentApiFetch });
     const tools = (server as any)._registeredTools;
 
     for (const [toolName, def] of Object.entries(TOOL_DEFINITIONS)) {
@@ -246,6 +193,7 @@ test('Nirium MCP Server: checks input schema validation for every tool', () => {
 
 test('Nirium MCP Server: calls every tool handler with valid input and verifies result shape', async () => {
     const server = createNiriumMcpServer({
+        treasury: true,
         fetchFn: mockAgentApiFetch,
         paidFetch: mockPaidFetch,
         mppFetch: mockPaidFetch,
@@ -270,6 +218,7 @@ test('Nirium MCP Server: calls every tool handler with valid input and verifies 
 test('Nirium MCP Server: calls tools with invalid input and checks clear error instead of throwing', async () => {
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const server = createNiriumMcpServer({
+        treasury: true,
         fetchFn: mockAgentApiFetch,
         paidFetch: mockPaidFetch,
         mppFetch: mockPaidFetch,
@@ -280,18 +229,18 @@ test('Nirium MCP Server: calls tools with invalid input and checks clear error i
 
     // 1. Invalid argument type
     const invalidTypeRes = await client.callTool({
-        name: 'execute_demo',
-        arguments: { strategy: 12345, asset: 'XLM-USDC' },
+        name: 'get_treasury_vault',
+        arguments: { vaultId: 12345 },
     });
-    assert.equal(invalidTypeRes.isError, true, 'execute_demo must return isError=true on invalid argument type');
+    assert.equal(invalidTypeRes.isError, true, 'get_treasury_vault must return isError=true on invalid argument type');
     assert.ok(String(invalidTypeRes.content[0].text).includes('Invalid arguments'), 'Must return clear validation error');
 
-    // 2. Missing required fields in deploy_treasury_vault
-    const missingDeployRes = await client.callTool({
-        name: 'deploy_treasury_vault',
-        arguments: { manager: 'G123' },
+    // 2. Missing required fields in set_treasury_rebalance_manager
+    const missingFieldsRes = await client.callTool({
+        name: 'set_treasury_rebalance_manager',
+        arguments: { vault: 'CVAULT123' },
     });
-    assert.equal(missingDeployRes.isError, true, 'deploy_treasury_vault must return isError=true on missing required fields');
+    assert.equal(missingFieldsRes.isError, true, 'set_treasury_rebalance_manager must return isError=true on missing required fields');
 
     // 3. Invalid enum in get_reporting_summary
     const invalidEnumRes = await client.callTool({
@@ -311,43 +260,19 @@ test('Nirium MCP Server: calls tools with invalid input and checks clear error i
     await client.close();
 });
 
-test('Nirium MCP Server: tools that sign or spend refuse without explicit amount limits', async () => {
+test('Nirium MCP Server: tools behind closed node routes are not registered', async () => {
+    // The node answers 410 for these since Treasury was discontinued (30 Nov 2026).
+    const closed = [
+        'start_loop', 'execute_demo', 'get_premium_signals', 'execute_paid_strategy', 'get_mpp_signals',
+        'deploy_treasury_vault', 'deposit_to_treasury_vault', 'build_treasury_rebalance', 'execute_treasury_rebalance',
+    ];
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const server = createNiriumMcpServer({ fetchFn: mockAgentApiFetch });
+    const server = createNiriumMcpServer({ treasury: true, fetchFn: mockAgentApiFetch });
     const client = new Client({ name: 'test-client', version: '1.0.0' });
-
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
-    // 1. deposit_to_treasury_vault: empty amounts array must be refused
-    const emptyAmountsRes = await client.callTool({
-        name: 'deposit_to_treasury_vault',
-        arguments: { vault: 'CVAULT123', from: 'GFROM123', amounts: [] },
-    });
-    assert.equal(emptyAmountsRes.isError, true, 'deposit_to_treasury_vault must refuse empty amounts array');
-    assert.ok(String(emptyAmountsRes.content[0].text).includes('Array must contain at least 1 element(s)'));
-
-    // 2. build_treasury_rebalance: empty instructions array must be refused
-    const emptyRebalanceRes = await client.callTool({
-        name: 'build_treasury_rebalance',
-        arguments: { vault: 'CVAULT123', instructions: [] },
-    });
-    assert.equal(emptyRebalanceRes.isError, true, 'build_treasury_rebalance must refuse empty instructions array');
-
-    // 3. execute_treasury_rebalance: empty instructions or missing amount must be refused
-    const emptyExecuteRes = await client.callTool({
-        name: 'execute_treasury_rebalance',
-        arguments: { vault: 'CVAULT123', instructions: [] },
-    });
-    assert.equal(emptyExecuteRes.isError, true, 'execute_treasury_rebalance must refuse empty instructions array');
-
-    const missingAmountRes = await client.callTool({
-        name: 'execute_treasury_rebalance',
-        arguments: {
-            vault: 'CVAULT123',
-            instructions: [{ kind: 'Invest', strategy: 'CSTRAT123' }], // missing amount
-        },
-    });
-    assert.equal(missingAmountRes.isError, true, 'execute_treasury_rebalance must refuse instruction without explicit amount');
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    for (const name of closed) assert.ok(!names.includes(name), `${name} must not be registered`);
 
     await client.close();
 });
@@ -355,16 +280,13 @@ test('Nirium MCP Server: tools that sign or spend refuse without explicit amount
 test('Nirium MCP Server: paid tools refuse when wallet/RPC is unset (zero keys)', async () => {
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     // Default server with zero keys/secrets
-    const server = createNiriumMcpServer({ fetchFn: mockAgentApiFetch, stellarKey: '', rpcUrl: '' });
+    const server = createNiriumMcpServer({ treasury: true, fetchFn: mockAgentApiFetch, stellarKey: '', rpcUrl: '' });
     const client = new Client({ name: 'test-client', version: '1.0.0' });
 
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
     const paidTools = [
-        'get_premium_signals',
         'get_premium_market',
-        'execute_paid_strategy',
-        'get_mpp_signals',
         'get_mpp_market',
     ];
 
@@ -388,6 +310,7 @@ test('Nirium MCP Server: paid tools refuse when STELLAR_SECRET_KEY is invalid (s
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     // Server with invalid key that causes signer creation to throw
     const server = createNiriumMcpServer({
+        treasury: true,
         fetchFn: mockAgentApiFetch,
         stellarKey: 'S_INVALID_KEY_NOT_ED25519',
         rpcUrl: 'https://soroban-testnet.stellar.org',
@@ -397,7 +320,7 @@ test('Nirium MCP Server: paid tools refuse when STELLAR_SECRET_KEY is invalid (s
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
     const res = await client.callTool({
-        name: 'get_premium_signals',
+        name: 'get_premium_market',
         arguments: {},
     });
 
@@ -410,24 +333,67 @@ test('Nirium MCP Server: paid tools refuse when STELLAR_SECRET_KEY is invalid (s
     await client.close();
 });
 
-test('Nirium MCP Server: end-to-end client lists all 25 tools over InMemoryTransport', async () => {
+test('Nirium MCP Server: end-to-end client lists all 16 tools over InMemoryTransport', async () => {
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    const server = createNiriumMcpServer({ fetchFn: mockAgentApiFetch });
+    const server = createNiriumMcpServer({ treasury: true, fetchFn: mockAgentApiFetch });
     const client = new Client({ name: 'test-client', version: '1.0.0' });
 
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
     const result = await client.listTools();
-    assert.equal(result.tools.length, 25, `Expected 25 tools listed, got ${result.tools.length}`);
+    assert.equal(result.tools.length, 16, `Expected 16 tools listed, got ${result.tools.length}`);
 
     // Verify wallet info tool response format
     const walletInfoRes = await client.callTool({ name: 'get_wallet_info', arguments: {} });
     assert.equal(walletInfoRes.isError, undefined);
     const walletData = JSON.parse(walletInfoRes.content[0].text as string);
-    assert.equal(walletData.freeTools.length, 10);
-    assert.equal(walletData.authenticatedTools.length, 9);
-    assert.equal(walletData.paidToolsX402.length, 3);
-    assert.equal(walletData.paidToolsMpp.length, 2);
+    assert.equal(walletData.freeTools.length, 9);
+    assert.equal(walletData.authenticatedTools.length, 4);
+    assert.equal(walletData.paidToolsX402.length, 1);
+    assert.equal(walletData.paidToolsMpp.length, 1);
 
     await client.close();
+});
+
+const TREASURY_TOOLS = Object.keys(TOOL_DEFINITIONS).filter((n) => n.includes('treasury'));
+
+test('Nirium MCP Server: treasury tools are off by default (9 tools)', async () => {
+    assert.equal(TREASURY_TOOLS.length, 7);
+    const prev = process.env.NIRIUM_MCP_TREASURY;
+    delete process.env.NIRIUM_MCP_TREASURY;
+    try {
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        const server = createNiriumMcpServer({ fetchFn: mockAgentApiFetch });
+        const client = new Client({ name: 'test-client', version: '1.0.0' });
+        await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+        const names = (await client.listTools()).tools.map((t) => t.name);
+        assert.equal(names.length, 9, `Expected 9 tools without treasury, got ${names.length}`);
+        for (const t of TREASURY_TOOLS) assert.ok(!names.includes(t), `${t} must not load by default`);
+
+        const wallet = JSON.parse((await client.callTool({ name: 'get_wallet_info', arguments: {} })).content[0].text as string);
+        assert.equal(wallet.freeTools.length, 5);
+        assert.equal(wallet.authenticatedTools.length, 1);
+        assert.match(wallet.treasuryTools, /^off/);
+        await client.close();
+    } finally {
+        if (prev !== undefined) process.env.NIRIUM_MCP_TREASURY = prev;
+    }
+});
+
+test('Nirium MCP Server: NIRIUM_MCP_TREASURY=1 turns treasury tools on, on testnet only', () => {
+    const prev = process.env.NIRIUM_MCP_TREASURY;
+    process.env.NIRIUM_MCP_TREASURY = '1';
+    try {
+        const testnet = Object.keys((createNiriumMcpServer({ fetchFn: mockAgentApiFetch }) as any)._registeredTools);
+        assert.equal(testnet.length, 16);
+
+        const mainnet = Object.keys((createNiriumMcpServer({ fetchFn: mockAgentApiFetch, isMainnet: true }) as any)._registeredTools);
+        assert.equal(mainnet.length, 9, 'treasury tools must never load on mainnet');
+
+        const optionWins = Object.keys((createNiriumMcpServer({ fetchFn: mockAgentApiFetch, isMainnet: true, treasury: true }) as any)._registeredTools);
+        assert.equal(optionWins.length, 9, 'treasury: true must not override mainnet');
+    } finally {
+        if (prev === undefined) delete process.env.NIRIUM_MCP_TREASURY; else process.env.NIRIUM_MCP_TREASURY = prev;
+    }
 });

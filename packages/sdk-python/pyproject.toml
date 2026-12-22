@@ -4,25 +4,27 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nirium"
-version = "0.12.9"
+version = "0.15.1"
 description = "Pay per request in USDC on Stellar (x402) from Python and AI agents, with a spending cap and receipts anyone can verify. Non-custodial."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 authors = [{name = "Nirium Protocol", email = "niriumprotocol@gmail.com"}]
-keywords = ["stellar", "x402", "usdc", "payments", "pay-per-request", "ai-agents", "agentic-payments", "receipts", "audit-trail"]
+keywords = ["stellar", "x402", "usdc", "payments", "pay-per-request", "ai-agents", "agentic-payments", "receipts", "audit-trail", "post-quantum", "ml-dsa"]
 dependencies = [
     "aiohttp>=3.9.0",
     "websockets>=13.0",
-    "stellar-sdk>=15.0.0,<16.0.0",
+    "stellar-sdk>=17.0.1,<18.0.0",
 ]
 
 [project.optional-dependencies]
 langchain = ["langchain-core>=0.3.0"]
+pq = ["cryptography>=51.0.0"]
 test = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
     "langchain-core>=0.3.0",
+    "cryptography>=51.0.0",
 ]
 
 [project.urls]

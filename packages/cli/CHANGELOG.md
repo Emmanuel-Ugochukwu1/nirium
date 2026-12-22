@@ -2,7 +2,39 @@
 
 All notable changes to the `nirium-cli` package are documented here.
 
-## Unreleased
+## 4.3.1 - 2026-12-16
+
+README only, no code change: documents the receipt extensions check of 4.3.0 in `nirium verify` and its `--seller-receipt` and `--response-body` options.
+
+## 4.3.0 - 2026-12-16
+
+`nirium verify` checks receipt extensions v1 ([docs](https://github.com/nirium-protocol/nirium/blob/main/docs/receipt-extensions-v1.md)) in records that declare them with `ext`: the attempt id, the refusal code and its evidence, and the digests of the seller's receipt and of the response. An extension that does not hold fails the receipt. New `--seller-receipt <file>` and `--response-body <file>` compare those two with what you kept; giving one to a record that does not bind it fails. `--json` adds `extensions`. Every other record is reported as before.
+
+## 4.2.0 - 2026-12-08
+
+Sign receipts with a post-quantum key from the terminal, not only verify them. `nirium anchor --sign --pq` adds an ML-DSA-65 (NIST FIPS 204) signature over the same `nirium-audit-v1:<content_sha256>` statement as `--sign`, made locally, and fails if the node does not confirm it (`pqAttested`). New `nirium pq keygen` (seed kept in `~/.niriumrc.json` as `pqSeed`, never printed), `nirium pq id` and `nirium pq register` (manage_data `nirium-pq-v1` on your own account; refuses when the account already registered a different key, a no-op when this one is already first, `--yes-mainnet` required on `stellar:pubnet`). `pqSeed` joins the secrets `config set` only takes on a hidden prompt or stdin, and `config list`/`get` never show it. Live check on testnet, 8 Dec 2026: registration `451c68ca…`, receipt `QmZAomRf…`, `verify --require-pq` passed.
+
+## 4.1.1 - 2026-12-08
+
+- README only: the Reporting section described the summary around payroll runs. It now leads with x402 receipts and anchors, and says the `payroll` export keeps the history of Payouts, discontinued on 30 Nov 2026. No code change.
+
+## 4.1.0 - 2026-12-04
+
+`nirium verify` checks the post-quantum signature some receipts now carry (`pq`: ML-DSA-65, NIST FIPS 204, over the same statement as `agent`). An invalid `pq`, or a `pq` without a valid `agent` next to it, fails the receipt. When it is valid, `verify` looks up on Horizon whether the key is the first one the signer registered on its own account (`manage_data nirium-pq-v1`), before the anchor, and warns if not (`not-first` when the account registered a different key first). A history too long to read is reported as not checked, never as not registered. New options `--require-pq` (fail unless both hold) and `--horizon <url>`; `--json` adds `pqStatus` and `pqRegistration`. Receipts without `pq` are reported exactly as before. Adds `@noble/post-quantum`.
+
+## 4.0.0 - 2026-12-02
+
+**Breaking:** `nirium verify` requires a valid agent signature by default. An unsigned receipt only proves its bytes match its hash (integrity), not who declared it, and a record changed, re-hashed and stripped of its signature also matches its hash. It now fails with "Not signed ... integrity only". Pass `--allow-unsigned` to accept it on its hash, as before. `--require-signature` still works (it is now the default); using it together with `--allow-unsigned` is refused. Same rule as the verify-audit-cid Action since nirium#569.
+
+`nirium verify` no longer trusts the gateway: it recomputes the CIDv0 from the bytes each gateway serves (the same check as `nirium cid`) and only reads a document whose bytes match. A gateway serving anything else is skipped without retrying it, `--json` reports `cidMatch`, and when no gateway matches it fails with `availability: "cid_mismatch"`. Only `Qm...` CIDs, the kind Audit Trail returns, are accepted (`availability: "invalid_cid"` otherwise). Same check as the Action since nirium#568.
+
+Both found by the PULS3 team in their Nirium spike (Zer0-Knowledge-Hack/puls3#274).
+
+- `nirium anchor --help`: `--record` says the context of a payment goes inside the record; `--tx` and `--tag` say they are node metadata, not covered by the hash or by `--sign`. No behavior change.
+
+## 3.2.8 - 2026-11-23
+
+Depends on `nirium` ^0.20.0, which moved to `@stellar/stellar-sdk` 17 for Protocol 30. The CLI now installs one stellar-sdk copy (17.4.0) instead of 16.4.1 alongside 17.4.0. No command or output change.
 
 ## 3.2.7 - 2026-11-21
 

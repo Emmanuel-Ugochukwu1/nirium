@@ -1,16 +1,19 @@
 # nirium-mcp
 
-Model Context Protocol server for [Nirium](https://nirium.xyz) - lets any MCP-compatible AI (Claude, GPT, Cursor, VS Code Copilot, and others) anchor verifiable receipts to IPFS with Audit Trail, pay x402 endpoints (MPP tools are experimental), read market data and control the treasury loop.
+Model Context Protocol server for [Nirium](https://nirium.xyz) - lets any MCP-compatible AI (Claude, GPT, Cursor, VS Code Copilot, and others) anchor verifiable receipts to IPFS with Audit Trail, pay x402 endpoints (MPP tools are experimental), read Reporting summaries and market data. Treasury tools for DeFindex vaults stay off by default; Treasury and Payouts were tested only with the team's own funds and discontinued on 30 Nov 2026 (see below).
 
 Every receipt the `anchor_audit_record` tool returns can be re-checked by anyone with `npx nirium-cli verify <cid>` or at [nirium.xyz/verify](https://nirium.xyz/verify). Since 21 Nov 2026 the result also includes `document`, the exact JSON that was pinned: keep it, and `npx nirium-cli cid` shows a saved copy is the original.
 
 **What a receipt adds over the ledger:** a Stellar payment is already public, so a receipt that only repeats payer, payee and amount proves nothing new; link the transaction instead. Receipts are for what the ledger doesn't hold: policy decisions (including refused payments that were never signed), what a payment was for, off-chain records, and who declared them. More in the [design FAQ](https://github.com/nirium-protocol/nirium/blob/main/docs/DESIGN-FAQ.md).
 
+> **What a receipt proves**
+> A receipt proves the record has not changed since it was anchored and which key declared it. It does not prove the content is true. The time shown (`anchoredAt`) is the anchoring node's clock, not a ledger timestamp. A receipt is tamper-evident, not tamper-proof or immutable: anyone can check whether the data still matches its CID, but nothing prevents someone from changing a local copy.
+
 Software-only. This server never holds funds - paid tools sign per-request payments from a Stellar wallet you control via `STELLAR_SECRET_KEY`.
 
 ## Install
 
-No install needed - run directly with `npx`, or add to your MCP client config.
+No install needed - run directly with `npx`, or add to your MCP client config. Also listed in the official MCP Registry as [`io.github.nirium-protocol/nirium-mcp`](https://registry.modelcontextprotocol.io/?q=io.github.nirium-protocol%2Fnirium-mcp).
 
 ## Claude Desktop config
 
@@ -37,40 +40,39 @@ No install needed - run directly with `npx`, or add to your MCP client config.
 **Free - no key required**
 - `get_market_state` - XLM/USDC price, SDEX spread, base fee, Blend rate, CETES rate
 - `get_loop_status` - autonomous loop status, scan count, last AI decision
-- `execute_demo` - dry-run a strategy via real Soroban simulation, no funds moved
 - `get_wallet_info` - show the configured x402 (MPP experimental) wallet and enabled tools
 - `get_nodes` - list the execution nodes with live status, custody model and network
 - `anchor_audit_record` - anchor a hash (or a small JSON record) to IPFS, get back a CID
-- `get_reporting_summary` - settled payouts, x402 receipts and anchors for a period
+- `get_reporting_summary` - x402 receipts and anchors for a period
 
 **Authenticated - requires `NIRIUM_API_KEY`**
-- `start_loop` - start the autonomous scanning loop
-- `stop_loop` - stop it
+- `stop_loop` - stop the autonomous scanning loop (starting it was closed with Treasury)
 
 **Paid via x402 - requires a funded `STELLAR_SECRET_KEY`**
-- `get_premium_signals` - $0.02 USDC - **testnet only**; signals come from the autonomous loop, which runs on testnet. They reference testnet tokens, which have no monetary value, and are not a recommendation to buy, sell or hold anything. The mainnet box returns 501 without charging.
 - `get_premium_market` - $0.05 USDC - market state with reference rates attributed to their source, fee pressure and network conditions. Factual data, no advice.
-- `execute_paid_strategy` - $0.25 USDC - **testnet only**; execution needs a signing key and the mainnet box holds none by design, so it returns 501 without charging.
 
 **Paid via MPP - requires a funded `STELLAR_SECRET_KEY`**
-- `get_mpp_signals` - $0.02 USDC - same data and same testnet-only limit as `get_premium_signals`, settled via direct Soroban SAC transfer with no external facilitator
 - `get_mpp_market` - $0.05 USDC - same as `get_premium_market`, MPP-settled
 
-**Treasury - requires `NIRIUM_API_KEY`**
+Since 0.9.0 the tools for closed node routes are gone: `start_loop`, `execute_demo`, `get_premium_signals`, `execute_paid_strategy` and `get_mpp_signals`. Older versions still list them and they answer `410` without charging.
 
-Reading a DeFindex vault is free. Changing one needs the key, and ten of these eleven tools only build an unsigned XDR; you sign it yourself and broadcast it with `submit_treasury_tx`. Only `execute_treasury_rebalance` signs anything, and it does so with Nirium's own key, invite-only while a specific legal question stays open (see below) - everywhere else, Nirium never holds a key that can move your funds.
+- Known issue since 0.6.13 (still open in this version): the MPP tools go through `@stellar/mpp` 0.7.1, which does not support `@stellar/stellar-sdk` 17 yet, so they are expected to fail. Use `nirium-mcp@0.6.12` for MPP until a fixed `@stellar/mpp` is published. The x402 tools are not affected.
+
+**Treasury - off by default, discontinued on 30 Nov 2026**
+
+Treasury was tested only with the team's own funds and discontinued on 30 Nov 2026. Since 0.9.0 the deploy, deposit and rebalance tools are gone (the node answers `410`). What stays are the reads and the exits: withdrawing from your own vault, handing the role back and broadcasting a transaction you signed.
+
+These seven tools load only when `NIRIUM_MCP_TREASURY=1` is set, and never with `STELLAR_NETWORK=mainnet`. Without the variable the server lists 9 tools; with it, 16.
+
+Reading a vault is free. The exits need the key and only build an unsigned XDR or broadcast one you signed; Nirium never holds a key that can move your funds.
 
 - `get_treasury_info` - Treasury node metadata: what role Nirium holds on DeFindex vaults, what it can and cannot do, fees, security notes
 - `get_treasury_vault` - Read a DeFindex vault's roles, assets and managed funds. Pass `holder` to also get that account's balance in the vault's asset
 - `get_treasury_vaults` - List DeFindex vaults Nirium has deployed or read, on the current network
 - `get_treasury_strategy_asset` - Read which asset a DeFindex strategy manages, as declared by the strategy itself - pairs it correctly before deploying a vault
-- `deploy_treasury_vault` (builds unsigned XDR) - Build an UNSIGNED XDR to deploy a DeFindex vault. `manager` keeps control (rescue, pause, revoke); Nirium only ever holds `rebalanceManager`, which cannot withdraw or change roles. On mainnet: invite-only (institutional key).
-- `deposit_to_treasury_vault` (builds unsigned XDR) - Build an UNSIGNED XDR to deposit into a DeFindex vault. Sign with `from` and broadcast it with `submit_treasury_tx`. On mainnet: invite-only (institutional key).
 - `withdraw_from_treasury_vault` (builds unsigned XDR) - Build an UNSIGNED XDR to withdraw from a DeFindex vault. Omit `shares` to withdraw everything the account holds
-- `set_treasury_rebalance_manager` (builds unsigned XDR) - Build an UNSIGNED XDR handing the RebalanceManager role to a new address. Only the vault's current Manager can sign it - the same door that grants Nirium the role also revokes it. On mainnet: invite-only (institutional key).
-- `build_treasury_rebalance` (builds unsigned XDR) - Build an UNSIGNED rebalance XDR, Unwind/Invest between a vault's own strategies only; no other instruction is expressible, and none takes a destination address. On mainnet: invite-only (institutional key).
-- `submit_treasury_tx` - Broadcast a treasury XDR you already signed (deploy/deposit/withdraw/rebalance/set-rebalance-manager) and wait for confirmation
-- `execute_treasury_rebalance` (Nirium signs, invite-only) - Sign and submit a rebalance with Nirium's OWN RebalanceManager key, server-side, and wait for confirmation - the only treasury tool that signs anything itself, and it still cannot withdraw funds. **This is invite-only while a specific legal question stays open**: whether executing on a client's behalf without taking custody still counts as regulated facilitation under Mexican law. Only available where that key actually lives; a receive-only mainnet box returns 501 by design, not a broken 500
+- `set_treasury_rebalance_manager` (builds unsigned XDR) - Build an UNSIGNED XDR handing the RebalanceManager role to a new address. Only the vault's current Manager can sign it - the same door that grants Nirium the role also revokes it.
+- `submit_treasury_tx` - Broadcast a treasury XDR you already signed (withdraw or set-rebalance-manager) and wait for confirmation
 
 
 ## Environment variables
@@ -79,13 +81,29 @@ Reading a DeFindex vault is free. Changing one needs the key, and ten of these e
 |---|---|---|
 | `AGENT_API_URL` | No (defaults to `http://127.0.0.1:3002`) | Nirium agent API base URL |
 | `STELLAR_SECRET_KEY` | For paid tools | Funds x402 and MPP payments |
-| `NIRIUM_API_KEY` | For `start_loop`/`stop_loop` | Agent API key from [nirium.xyz/keys](https://nirium.xyz/keys) |
+| `NIRIUM_API_KEY` | For `stop_loop` and the treasury exits | Agent API key from [nirium.xyz/keys](https://nirium.xyz/keys) |
 | `STELLAR_NETWORK` | No (defaults to `testnet`) | `testnet` or `mainnet` |
+| `NIRIUM_MCP_TREASURY` | No (off by default) | `1` loads the seven treasury tools, on testnet only |
+| `NIRIUM_PQ_SEED` | For `pq: true` | ML-DSA-65 seed (64 hex chars) for post-quantum signatures on anchored receipts. Create and register it with `nirium pq keygen` and `nirium pq register` (nirium-cli 4.2.0+) |
 | `SOROBAN_RPC_URL` | **Yes on mainnet** | Soroban RPC endpoint. Testnet falls back to the public one; mainnet has no open public RPC, so paid tools stay disabled until you set this. [Providers](https://developers.stellar.org/docs/data/apis/rpc/providers) |
 
 ### A note on anchoring
 
 `anchor_audit_record` is tamper-evident, not tamper-proof: anyone can check later whether the data still matches its CID, but nothing stops someone from changing a copy. The `anchoredAt` time comes from the Nirium node's clock, not from a trusted timestamp. It is not notarization and carries no legal presumption of authenticity.
+
+**Put the context inside the record.** What settles a dispute is what the payment or action was for: the order or quote id, amount, asset, who approved it, the request served. Put that inside `record`. Only what is inside the record is covered by its hash and by the signature; `txHash`, `network` and `tag` are node metadata, outside it.
+
+**Sign it (`sign: true`).** With `sign: true` the tool signs `nirium-audit-v1:<content_sha256>` with the server's `STELLAR_SECRET_KEY`, so the receipt says which key declared it, and `npx nirium-cli verify` shows `SIGNATURE: VALID`. `agentId` adds a label (max 64 characters). It is off by default because it publishes that public key with the receipt. Without `STELLAR_SECRET_KEY` the call anchors nothing and says why, and if the node does not confirm the same key in `attestedBy` the tool returns an error instead of an unsigned receipt.
+
+```json
+{ "record": { "order": "A-12", "amount": "0.05", "asset": "USDC", "approvedBy": "policy-v1" }, "sign": true, "agentId": "my-agent" }
+```
+
+Live check, 29 Nov 2026, testnet: a signed call through the tool anchored [`QmSP1XGuFL2sgULzugG3YjREfegdAjRzaKyTcK5bamkhTe`](https://nirium.xyz/verify?cid=QmSP1XGuFL2sgULzugG3YjREfegdAjRzaKyTcK5bamkhTe); `npx nirium-cli verify` gives `HASH: MATCH`, `SIGNATURE: VALID` and `VERIFICATION PASSED`. A Nirium self-test, not third-party use.
+
+**Post-quantum signature (`pq: true`).** Together with `sign: true`, `pq: true` also signs the same statement with ML-DSA-65 (NIST FIPS 204), using the seed in `NIRIUM_PQ_SEED`. A receipt is kept for years, and its ed25519 signature is what a large quantum computer could forge one day. Only the public key and the signature are sent, never the seed. The second signature counts only if the account of `STELLAR_SECRET_KEY` registered that key before the receipt: run `nirium pq register --pq-seed-env NIRIUM_PQ_SEED` once (only the account's first registration counts). Without `sign: true` or without the seed the call anchors nothing and says why, and if the node does not confirm it (`pqAttested`) the tool returns an error. `npx nirium-cli verify <cid> --require-pq` checks both signatures and the registration. It protects the receipt, not the payment.
+
+Live check, 8 Dec 2026, testnet: a fresh account registered its key ([`a6e2c658…0056`](https://stellar.expert/explorer/testnet/tx/a6e2c65887849b1080446dd25eaa5b18b60df27969263f2101c11be4ff0d0056)), the tool anchored [`Qmf93QKr…At5t`](https://nirium.xyz/verify?cid=Qmf93QKrMXbL37ZoJBhTCFEg1kuLVQY6mCs3h8qfk6At5t) with `sign: true, pq: true`, and `nirium verify --require-pq` passed. A Nirium self-test, not third-party use.
 
 Anchor a **hash** of your data rather than the data itself. Nobody can guarantee that something is deleted from IPFS (anyone with the CID may have kept a copy), so raw personal data could outlive any erasure request.
 

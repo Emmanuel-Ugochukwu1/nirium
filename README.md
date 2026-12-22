@@ -3,18 +3,22 @@
 [![CI](https://github.com/nirium-protocol/nirium/actions/workflows/ci.yml/badge.svg)](https://github.com/nirium-protocol/nirium/actions/workflows/ci.yml)
 [![Security Gate](https://github.com/nirium-protocol/nirium/actions/workflows/security-gate.yml/badge.svg)](https://github.com/nirium-protocol/nirium/actions/workflows/security-gate.yml)
 
-Open-source verifiable receipts (Audit Trail), agentic payments (x402/MPP) and treasury execution for Stellar/Soroban.
+Open-source verifiable receipts (Audit Trail), agentic payments (x402/MPP) and Reporting for Stellar/Soroban.
 
 This repository contains the TypeScript and Python SDKs, the MCP server, the CLI, examples and quickstarts that let any developer:
 
 - **Anchor tamper-evident audit trails**: SHA-256 content hash pinned to IPFS, optionally carrying an ed25519 signature that proves *who* declared the fact, not just that it is unaltered. Records are pinned with Pinata. To read them back, `nirium verify` and the `verify-audit-cid` Action try a dedicated Filebase gateway first and fall back to shared public gateways, which often answer `429` under load.
 - **Get paid by AI agents**: put your own API behind an x402 pay-gate in one call with `x402Serve()`, or pay for someone else's with `initX402()`.
 - **Cap what your own agent can spend**: both SDKs refuse a payment above $1 of USDC by default unless you raise the cap (TypeScript through `@x402/core`, Python since 0.12.0, which also refuses a 402 offered on another network). On top of that, an experimental pre-sign policy hook (`initX402({ policy })`, shipped in 0.16.0) asks your own ALLOW/DENY policy before any payment is signed - see [`packages/sdk/README.md#pre-sign-policy-hook-experimental`](./packages/sdk/README.md#pre-sign-policy-hook-experimental) for its real scope and what it does not cover.
-- **Automate on-chain treasury**: a Nirium agent moves idle capital into a CETES strategy (tokenized Mexican T-bills via Etherfuse) and back, over a vault **you** own. The agent can propose a rebalance without ever holding a signing key. On mainnet, deploying, depositing, proposals and autonomous execution (the agent signs) are invite-only until we have a written legal opinion; withdrawing is always open.
 
-Software-only and non-custodial: independent partners execute settlement, the client signs every fund movement, and Nirium never holds client funds.
+Software-only and non-custodial: independent partners execute settlement, the client signs every payment, and Nirium never holds client funds.
+
+The same receipts and pre-sign policy also run on other chains, each in its own repo: [nirium-solana](https://github.com/nirium-protocol/nirium-solana), [nirium-avalanche](https://github.com/nirium-protocol/nirium-avalanche), [nirium-base](https://github.com/nirium-protocol/nirium-base) and [nirium-arbitrum](https://github.com/nirium-protocol/nirium-arbitrum), plus [nirium-thruput](https://github.com/nirium-protocol/nirium-thruput) on Project Thruput's Futurenet. What each one has been tested with, network by network: [nirium.xyz/chains](https://nirium.xyz/chains).
 
 **Reviewing Nirium?** [`docs/FOR-REVIEWERS.md`](docs/FOR-REVIEWERS.md) is a ten-minute path through things you can check yourself. Every piece of evidence, with its network and date, is in [`EVIDENCE.md`](EVIDENCE.md). Verify any receipt with no account at [nirium.xyz/verify](https://nirium.xyz/verify), and see live usage, each row labeled with its source, at [nirium.xyz/stats](https://nirium.xyz/stats).
+
+> **What a receipt proves**
+> A receipt proves the record has not changed since it was anchored and which key declared it. It does not prove the content is true. The time shown (`anchoredAt`) is the anchoring node's clock, not a ledger timestamp. A receipt is tamper-evident, not tamper-proof or immutable: anyone can check whether the data still matches its CID, but nothing prevents someone from changing a local copy.
 
 Design questions and limits, including what a receipt does and doesn't prove: [`docs/DESIGN-FAQ.md`](docs/DESIGN-FAQ.md).
 
@@ -52,9 +56,9 @@ sequenceDiagram
 
 A Stellar payment is already public and can't be changed: anyone can check the payer, payee, asset and amount from the transaction hash. A receipt that only repeats those fields proves nothing new. Audit Trail is for what the ledger doesn't hold:
 
-- **What a policy decided**, including payments it refused and never signed. No transaction exists for those.
+- **What a policy decided**, including payments it refused and never signed (no transaction exists for those) or held until a person approved them.
 - **What a payment was for**: the resource, request or delivery it paid for.
-- **Documents and events that never touch the chain**: reports, approvals, proof that a task was done.
+- **Documents and events that never touch the chain**: quotes, accepted terms, approvals, proof of delivery, [an invoice paid in parts](./examples/build-partial-payments), [a refund](./examples/build-refund-receipt), [a record you keep private](./examples/build-private-receipt), [everyday cases](./examples/build-everyday-receipts) such as quotes, bookings and tickets, and [a later correction](./examples/build-correction-receipt) that keeps the original.
 - **Who declared it**, through the optional ed25519 signature.
 
 If everything you want to prove is already in the transaction, link the transaction.
@@ -64,12 +68,12 @@ If everything you want to prove is already in the transaction, link the transact
 
 | Package | Install | Version | Description |
 |---|---|---|---|
-| TypeScript SDK | `npm install nirium` | [![npm](https://img.shields.io/npm/v/nirium)](https://www.npmjs.com/package/nirium) | Client for the Nirium API, x402/MPP payments, signals, webhooks, plus `x402Serve()` to charge for your own API. |
+| TypeScript SDK | `npm install nirium` | [![npm](https://img.shields.io/npm/v/nirium)](https://www.npmjs.com/package/nirium) | Client for the Nirium API: x402 payments (MPP experimental), Audit Trail receipts with refusal codes, attempt ids and an optional post-quantum signature, and Reporting, plus `x402Serve()` to charge for your own API. |
 | Python SDK | `pip install nirium` · `pip install 'nirium[langchain]'` | [![PyPI](https://img.shields.io/pypi/v/nirium)](https://pypi.org/project/nirium/) | Async client with the same surface, plus `NiriumX402Tool` for LangChain agents. |
-| MCP server | `npx nirium-mcp` | [![npm](https://img.shields.io/npm/v/nirium-mcp)](https://www.npmjs.com/package/nirium-mcp) | 25 tools for Claude Desktop, Cursor, and any MCP-compatible IDE. |
+| MCP server | `npx nirium-mcp` | [![npm](https://img.shields.io/npm/v/nirium-mcp)](https://www.npmjs.com/package/nirium-mcp) | Receipts, Reporting and x402 tools for Claude Desktop, Cursor, and any MCP-compatible IDE. Since 0.9.0 it loads 9 tools; the 7 treasury tools (reads and exits) are opt-in and testnet only. |
 | CLI | `npm install -g nirium-cli` | [![npm](https://img.shields.io/npm/v/nirium-cli)](https://www.npmjs.com/package/nirium-cli) | Scaffold and interact with Nirium from the terminal. Includes `nirium verify` to [independently verify Audit Trail CIDs](./docs/verify-audit-cid.md). |
 
-> The source in `packages/` matches what is published (the `overrides` in `packages/sdk` and `packages/cli` were added on 2026-10-23 for this repo's own dependency audit; npm ignores a dependency's `overrides`, so they don't change what you install). The two SDKs share full Treasury parity (12 methods, `proposeTreasuryRebalance()`/`propose_treasury_rebalance()` included). `x402Serve()` stays TypeScript-only - it's Express middleware, server-side Node, with no meaningful equivalent in an async Python client. Both SDKs include a resilient, auto-reconnecting WebSocket client (backoff, jitter, dedup; `ResilientSignalClient` in TypeScript), though the hosted stream at `/ws/signals` did not accept connections when checked on 18 Nov 2026. Python also ships a LangChain `BaseTool` (`pip install nirium[langchain]`) that TypeScript doesn't have.
+> The source in `packages/` matches what is published (the `overrides` in `packages/sdk` and `packages/cli` were added on 2026-10-23 for this repo's own dependency audit; npm ignores a dependency's `overrides`, so they don't change what you install). `x402Serve()` stays TypeScript-only - it's Express middleware, server-side Node, with no meaningful equivalent in an async Python client. Python also ships a LangChain `BaseTool` (`pip install nirium[langchain]`) that TypeScript doesn't have.
 
 Signing with a social-login wallet instead of a raw keypair? See [`nirium-pollar-adapter`](https://github.com/nirium-protocol/nirium-pollar-adapter), a separate package that adapts [Pollar](https://pollar.xyz)'s embedded-wallet SDK to sign x402 payments and audit records through this SDK.
 
@@ -134,7 +138,7 @@ Any AI agent can now pay for your endpoint in USDC: no account, no card, no subs
 > and [issue #91](https://github.com/nirium-protocol/nirium/issues/91) (closed),
 > where the design came from a real production deployment.
 
-See [`docs/`](./docs) for full quickstarts, including [**"Pay for an x402 API in 5 minutes"**](./docs/quickstart-x402.md) ([🇪🇸 Español](./docs/es/quickstart-x402.md)), and [**serverless Audit Trail anchoring with `waitUntil`**](./docs/serverless-audit-waituntil.md), plus [`examples/`](./examples) for 24 runnable integrations, among them [Express](./examples/express-x402) and [Next.js](./examples/nextjs-x402) (TypeScript), [Go](./examples/go-x402), [Rust](./examples/rust-x402), [LangChain x402](./examples/langchain-x402-agent) (Python), [non-custodial treasury vault](./examples/treasury-vault-quickstart), [resilient WebSocket signals](./examples/ws-signals-resilient), [one-click Vercel deploy](./examples/deploy-x402-vercel), [Unity/C# game paywall](./examples/unity-game-x402-gate), [RouteDock discovery manifest](./examples/routedock-manifest), [Stellar Disbursement Platform audit bridge](./examples/sdp-audit-bridge), [audit-forensic-bridge](./examples/audit-forensic-bridge), [per-agent daily spend policy](./examples/x402-policy-daily-budget), and an [Open Policy Agent policy behind the pre-sign hook](./examples/x402-policy-opa), and agent tools for [OpenAI Agents](./examples/openai-agents-x402) and [CrewAI](./examples/crewai-x402). For real production findings (not marketing copy), see the [**devlog**](./docs/devlog.md).
+See [`docs/`](./docs) for full quickstarts, including [**"Pay for an x402 API in 5 minutes"**](./docs/quickstart-x402.md) ([🇪🇸 Español](./docs/es/quickstart-x402.md)), and [**serverless Audit Trail anchoring with `waitUntil`**](./docs/serverless-audit-waituntil.md), plus [`examples/`](./examples) for 37 current example folders, among them [Express](./examples/express-x402) and [Next.js](./examples/nextjs-x402) (TypeScript), [Go](./examples/go-x402), [Rust](./examples/rust-x402), [LangChain x402](./examples/langchain-x402-agent) (Python), [resilient WebSocket signals](./examples/ws-signals-resilient), [one-click Vercel deploy](./examples/deploy-x402-vercel), [Unity/C# game paywall](./examples/unity-game-x402-gate), [RouteDock discovery manifest](./examples/routedock-manifest), [Stellar Disbursement Platform audit bridge](./examples/sdp-audit-bridge), [audit-forensic-bridge](./examples/audit-forensic-bridge), [per-agent daily spend policy](./examples/x402-policy-daily-budget), [smart settlement of a verified delivery](./examples/build-smart-settlement), and an [Open Policy Agent policy behind the pre-sign hook](./examples/x402-policy-opa), and agent tools for [OpenAI Agents](./examples/openai-agents-x402), [Google ADK](./examples/google-adk-x402), [CrewAI](./examples/crewai-x402) and the [Vercel AI SDK](./examples/vercel-ai-sdk-x402). Python: [FastAPI x402 seller](./examples/fastapi-x402-seller). Audit Trail receipts: [agent logbook](./examples/build-agent-logbook), [model provenance](./examples/build-model-provenance), [proof of delivery](./examples/build-proof-of-delivery), [logistics checkpoints](./examples/build-logistics-checkpoints), [IoT readings](./examples/build-iot-readings), [reproducible notebook](./examples/build-reproducible-notebook), [tamper-evident announcements](./examples/build-tamper-evident-announcements), [accepted terms](./examples/build-accepted-terms) and [a correction that keeps the original](./examples/build-correction-receipt). Also [DAO grants signed 2-of-3](./examples/build-autonomous-grants) and a [Soroban oracle sold over x402](./examples/build-oracle-x402). Post-quantum: [paying from an ML-DSA-65 contract account](./examples/ml-dsa-account-x402) over x402, directly from a backend or from a web page, with a receipt signed with Ed25519 and ML-DSA-65 in the same run and a verifier that checks both on chain. For real production findings (not marketing copy), see the [**devlog**](./docs/devlog.md).
 
 ## Networks
 
@@ -146,44 +150,40 @@ Uptime of nirium.xyz and the public mainnet and testnet endpoints is checked on 
 
 | Product | Status |
 |---|---|
-| x402 | Live on mainnet ([last settled payment 18 Nov 2026](https://stellar.expert/explorer/public/account/GCLBBPON256CV7ATEHM5B54BOKNC7GX53MBINJ42MHVXGDMMZ3ZWKBHP)) |
-| Audit Trail | Live on mainnet (last anchor 18 Nov 2026) |
+| x402 | Live on mainnet ([market account on Stellar Expert](https://stellar.expert/explorer/public/account/GCLBBPON256CV7ATEHM5B54BOKNC7GX53MBINJ42MHVXGDMMZ3ZWKBHP); [nirium.xyz/stats](https://nirium.xyz/stats) says which payments are our own tests) |
+| Audit Trail | Live on mainnet (counts on [nirium.xyz/stats](https://nirium.xyz/stats)) |
 | Reporting | Live on mainnet |
-| Treasury Rebalance | Mainnet, invite-only (4 self-funded rebalances, last 6 Aug 2026) |
-| Payouts | Mainnet, invite-only (no mainnet runs yet) |
+| Treasury and Payouts | Tested only with the team's own funds and discontinued on 30 Nov 2026 |
 | Policy hook (pre-sign `ALLOW`/`DENY`) | Experimental (TypeScript SDK; Python SDK since 0.12.9) |
-| MPP Charge | Testnet only |
+| Receipt extensions v1 (refusal codes, attempt ids, the seller's receipt) | TypeScript SDK since 0.25.0; tested on testnet with our own payments ([docs](./docs/receipt-extensions-v1.md)) |
+| Post-quantum signature (ML-DSA-65, optional) | Since 0.23.0; tested on testnet and mainnet with our own receipts |
+| MPP Charge | Testnet only (client: use `nirium@0.19.8` until `@stellar/mpp` supports stellar-sdk 17) |
 
 The tables below back each row with a transaction hash or a live endpoint - this one is just the summary.
 
 **Update, 2026-10-24 (checked against the live `/api/v1/mpp/info` on both
-boxes that day):** that applies to x402 and the treasury path below, not to
+boxes that day):** that applies to x402, Audit Trail and Reporting, not to
 **MPP Charge**. MPP is implemented and `charge.enabled: true` on both
 networks, but it has only ever settled on **testnet** (pull and push, 15 Oct
 2026); mainnet is unverified. Don't read "live on both networks" as covering
 MPP - see `packages/sdk/README.md#mpp-charge-experimental`.
 
-**Mainnet** (real value). The API box holds **no signing key** by design; a separate process with no HTTP surface signs autonomous rebalances, and clients sign their own fund movements.
+**Mainnet** (real value). The API box holds **no signing key** by design, and clients sign their own payments.
 
 | What | Verify |
 |---|---|
 | First real x402 payment | [`8a2487b8…d73170`](https://stellar.expert/explorer/public/tx/8a2487b8545e02324ced5d902fa350f0f5d8c2d5d2210272506a320b36d73170) |
-| Treasury vault deployed (client signs) | [`93ff6284…78416`](https://stellar.expert/explorer/public/tx/93ff6284cdf03706624c88434a79fba1b213ee547f58e09a9248f75373178416) |
-| Autonomous invest (**the agent signs**) | [`82d73f53…6b3d4`](https://stellar.expert/explorer/public/tx/82d73f537e907140367f9343f63a36704c74a5286aced7a938cee8fffb56b3d4) |
 | API | [`nirium-agent-mainnet.fly.dev/health`](https://nirium-agent-mainnet.fly.dev/health) |
 
-That third transaction is the point: the agent moved funds it does not own, and the contract gave it no way to take them out. Nirium holds only the vault's `RebalanceManager` role, and `rebalance()` accepts no destination address: withdrawal is not *forbidden*, it is **inexpressible**.
-
-**Testnet** (no real value, where the loop and the key live, and where you should build).
+**Testnet** (no real value, and where you should build).
 
 | Contract | ID |
 |---|---|
-| NiriumVault | [`CDMFURE6MYROTA2A6DLD4TN2S4QTN64L2FZ2I2RY2AREONX6DUQOI2S2`](https://stellar.expert/explorer/testnet/contract/CDMFURE6MYROTA2A6DLD4TN2S4QTN64L2FZ2I2RY2AREONX6DUQOI2S2) (built from a GitHub-attested release, shown as verified on Stellar Expert; in use since 9 Nov 2026, replacing `CBTWMZCG…FAWSZU`) |
 | NiriumProtocol | [`CBKCTMTCCZQIPEESLHHEZKXYSPWNO24NEG33T2XSAAAHPISBND5CNSXX`](https://stellar.expert/explorer/testnet/contract/CBKCTMTCCZQIPEESLHHEZKXYSPWNO24NEG33T2XSAAAHPISBND5CNSXX) (deployed 25 Oct 2026, replacing `CC2TU5BD…FR5L5NR5`; no agents or strategies registered yet) |
 
 API: [`nirium-agent.fly.dev/health`](https://nirium-agent.fly.dev/health) · node catalog: [`/api/nodes`](https://nirium-agent.fly.dev/api/nodes)
 
-Nirium's own **NiriumVault** treasury contract stays on testnet and is audit-gated: no independent third-party audit has happened yet, and no client funds ever reach it. The mainnet treasury path runs over a **DeFindex** vault instead: a third-party contract audited by OtterSec (March 2025, 16 findings total - 13 of them vulnerabilities, all resolved; the other 3 were non-vulnerability suggestions) on a Blend V2 strategy.
+Treasury and Payouts (the NiriumVault contract and the DeFindex rebalancing path) were tested only with the team's own funds and discontinued on 30 Nov 2026. Their code is archived, not deleted, and the node no longer builds, signs or sends anything on those routes.
 
 ## External validation
 
@@ -209,7 +209,7 @@ Real bugs found in code we don't control, in other people's repos, confirmed by 
 
 ### Merged pull requests in other teams' repos
 
-Checked against the GitHub API on 22 Nov 2026. Each one was reviewed and merged by that repo's own maintainers (two by Stellar's triage bot).
+Checked against the GitHub API on 22 Nov 2026. Each one was reviewed and merged by that repo's own maintainers (two by Stellar's triage bot). Later merges, on every network, are counted on [nirium.xyz/stats](https://nirium.xyz/stats).
 
 | Pull request | What it does | Author | Merged by |
 |---|---|---|---|
@@ -248,7 +248,7 @@ Nirium received Stellar Community Fund Instaward funding (two awards) via a regi
 
 ## Contributing
 
-Contributions welcome: examples, framework adapters, language bindings, docs and tests. This repo ran a GrantFox bounty campaign with Trustless Work through early September 2026 - that campaign is now closed, so there are currently **no open, assigned-on-request issues** from that program. Separately, a no-cash contribution sprint, **[Niriumtober](https://nirium.xyz/build/niriumtober)**, ran from Oct 22 to Nov 2, 2026. It has ended and its issues are closed. Since 18 Nov 2026 we publish issues on [Stellar Wave](https://www.drips.network/wave) (Drips), labeled [`Stellar Wave`](https://github.com/nirium-protocol/nirium/issues?q=label%3A%22Stellar+Wave%22): apply on Drips, and see [CONTRIBUTING.md](./CONTRIBUTING.md#stellar-wave-issues-drips) for how assignment and evidence work. Other open issues are on the [issues page](../../issues).
+Contributions welcome: examples, framework adapters, language bindings, docs and tests. This repo ran a GrantFox bounty campaign with Trustless Work through early September 2026 - that campaign is now closed, so there are currently **no open, assigned-on-request issues** from that program. Separately, a no-cash contribution sprint, **[Niriumtober](https://nirium.xyz/build/niriumtober)**, ran from Oct 22 to Nov 2, 2026. It has ended and its issues are closed. Since 18 Nov 2026 we publish issues on [Stellar Wave](https://www.drips.network/wave) (Drips), labeled [`Stellar Wave`](https://github.com/nirium-protocol/nirium/issues?q=label%3A%22Stellar+Wave%22). Wave 11 closed on 25 Nov 2026; the issues left open can be applied for again in a later Wave. Apply on Drips, and see [CONTRIBUTING.md](./CONTRIBUTING.md#stellar-wave-issues-drips) for how assignment and evidence work. Other open issues are on the [issues page](../../issues).
 
 Outside of any campaign, PRs are still welcome - examples, framework adapters, bindings, docs, tests - just note in the PR that it isn't tied to a bounty.
 
@@ -256,21 +256,11 @@ Outside of any campaign, PRs are still welcome - examples, framework adapters, b
 
 Report vulnerabilities privately; see [SECURITY.md](./SECURITY.md).
 
-**Known transitive issue (checked 2026-10-04):** `@stellar/stellar-sdk` 16.x pins `axios` to exactly `1.18.0`, which has seven high-severity advisories fixed in `1.20.0`. `nirium` and `@x402/stellar` both depend on stellar-sdk 16, so a plain install pulls that axios. Until a 16.x patch ships, force the fixed version from your own `package.json`:
-
-**Update, 2026-10-23 (checked against the npm registry that day):** that patch shipped. `@stellar/stellar-sdk` 16.4.1 pins `axios` 1.20.0, and `nirium@0.16.1` depends on `^16.3.0`, so a fresh install now gets the fixed axios without any override. You still need the override below only if an existing lockfile keeps you on an older 16.x; `npm update @stellar/stellar-sdk` is the cleaner fix. The original note stays for that case:
-
-```json
-{
-  "overrides": { "axios": "^1.20.0" }
-}
-```
-
-With pnpm, put the same entry under `"pnpm": { "overrides": { ... } }`. We tested this on a clean install of `nirium@0.16.0`: axios resolves to 1.20.0, `npm audit` reports no high findings, and Horizon calls through the SDK still work.
+Dependency advisories are watched by Dependabot and the [Security Gate](./.github/workflows/security-gate.yml) workflow on every pull request.
 
 ## Disclaimer
 
-Experimental software. Not financial advice, not an investment product, and no guarantee of yield, dividends or appreciation. Rate data (Blend supply rate, Etherfuse CETES rate) is public protocol information, not a projection. Smart contracts carry risk even when audited. XLM and Stellar assets are volatile.
+Experimental software. Not financial advice, not an investment product, and no guarantee of yield, dividends or appreciation. Smart contracts carry risk even when audited. XLM and Stellar assets are volatile.
 
 ## License
 

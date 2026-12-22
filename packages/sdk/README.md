@@ -1,12 +1,14 @@
 # nirium
 
-Verifiable receipts, agentic payments and treasury execution for **Nirium Protocol** on Stellar/Soroban.
+Verifiable receipts and agentic payments (x402) for **Nirium Protocol** on Stellar/Soroban.
 
 - **Audit Trail:** anchor a SHA-256 of any event to IPFS and get back a CID that anyone can re-check, optionally signed with your agent's own Stellar key so it also proves *who* declared it. See [Audit Trail](#audit-trail).
 - **x402 payments, both directions:** pay for other APIs with `initX402()` and charge for your own with `x402Serve()`. An MPP Charge client is included, experimental.
-- **Treasury:** a Nirium agent can move a vault you own between idle cash and its strategy (USDC, or tokenized CETES issued by Etherfuse). Nothing is swapped. It runs on its own on testnet. On mainnet, deploying, depositing, proposals and autonomous execution are invite-only, and withdrawing is always open.
 
-**Status:** x402 and Audit Trail run on Stellar mainnet; MPP Charge is verified on testnet and untested on mainnet; Treasury on mainnet is invite-only (withdrawing stays open). Every claim, with its network, date and transaction hash: [EVIDENCE.md](https://github.com/nirium-protocol/nirium/blob/main/EVIDENCE.md).
+**Status:** x402 and Audit Trail run on Stellar mainnet; MPP Charge is verified on testnet and untested on mainnet, and its client fails from 0.20.0 on until `@stellar/mpp` supports stellar-sdk 17 (use 0.19.8 for MPP, see [MPP Charge](#mpp-charge-experimental)); Treasury and Payouts were tested only with the team's own funds and discontinued on 30 Nov 2026. Every claim, with its network, date and transaction hash: [EVIDENCE.md](https://github.com/nirium-protocol/nirium/blob/main/EVIDENCE.md).
+
+> **What a receipt proves**
+> A receipt proves the record has not changed since it was anchored and which key declared it. It does not prove the content is true. The time shown (`anchoredAt`) is the anchoring node's clock, not a ledger timestamp. A receipt is tamper-evident, not tamper-proof or immutable: anyone can check whether the data still matches its CID, but nothing prevents someone from changing a local copy.
 
 ## Install
 
@@ -32,16 +34,7 @@ console.log('Agent alive:', alive);
 const market = await agent.getMarket();
 console.log('XLM Price:', market.xlmPrice);
 
-// Trigger a demo strategy on Nirium's own shared testnet vault - a real,
-// working transaction, not a simulation, but it moves Nirium's testnet
-// funds, not yours. To rebalance YOUR OWN vault, see Treasury Rebalance below.
-const result = await agent.execute('blend-yield', 'USDC', { amount: 5000 });
-console.log('Result:', result.success, result.txHash);
 
-// Real-time signals via WebSocket
-agent.subscribe((signal) => {
-  console.log('Signal:', signal.signal_type, signal.data.details);
-});
 ```
 
 ## Audit Trail
@@ -60,22 +53,85 @@ Anchor a **hash** rather than the data itself: nobody can guarantee that somethi
 
 ### Signed receipts: prove who declared it
 
-The CID proves the fact was not altered. Add `agent` and it also proves which key declared it: your agent signs `nirium-audit-v1:<sha256>` with its own Stellar key, locally. Only the signature and the public key are sent; an invalid signature is rejected with `400` and nothing is anchored.
+The CID proves the fact was not altered. Sign it and it also proves which key declared it: `nirium-audit-v1:<content_sha256>`, signed locally with your own Stellar key. Only the signature and the public key are sent; an invalid signature is rejected with `400` and nothing is anchored.
+
+Pass `signer` and the SDK does the signing, and throws if the node does not confirm the same key in `attestedBy`:
 
 ```typescript
 import { Keypair } from '@stellar/stellar-sdk';
 
-const kp = Keypair.fromSecret(process.env.AGENT_SECRET!);
-const hash = '...';   // 64-hex sha-256 of your evidence
-const signature = Buffer.from(kp.sign(Buffer.from(`nirium-audit-v1:${hash}`))).toString('base64');
-
 const anchor = await agent.anchorAuditRecord({
-  hash,
-  tag: 'invoice-batch-jul',
-  agent: { key: kp.publicKey(), signature },
+  // What the payment or action was for goes INSIDE the record.
+  record: { order: 'A-12', amount: '0.05', asset: 'USDC', approvedBy: 'policy-v1' },
+  signer: Keypair.fromSecret(process.env.AGENT_SECRET!),
+  signerId: 'my-agent',
 });
 console.log(anchor.cid, anchor.attestedBy);
 ```
+
+**Put the context inside `record`.** Only the record (or the `hash` you give) is covered by `content_sha256` and by the signature. `txHash`, `network` and `tag` are node metadata, outside both, so an order id or a quote next to them proves nothing.
+
+To sign somewhere else (a hardware key, another service), use `auditContentSha256()` and `attestAuditRecord()`, then pass the result as `agent`:
+
+```typescript
+import { attestAuditRecord } from 'nirium';
+
+const agentAttestation = attestAuditRecord({ hash }, kp, 'my-agent');   // hash or record
+await agent.anchorAuditRecord({ hash, agent: agentAttestation });
+```
+
+Live check, 29 Nov 2026, testnet: `signer` with a fresh key anchored [`QmbSMzGr5YofShb4pzPp43bnfMzgED5CMxivtELa6VaY2C`](https://nirium.xyz/verify?cid=QmbSMzGr5YofShb4pzPp43bnfMzgED5CMxivtELa6VaY2C); `npx nirium-cli verify` gives `HASH: MATCH`, `SIGNATURE: VALID` (agent id `sdk-selftest`) and `VERIFICATION PASSED`. A Nirium self-test, not third-party use.
+
+### Post-quantum signature (preview)
+
+A receipt is kept for years, and its ed25519 signature is what a large quantum computer could forge one day. You can add a second signature over the same statement with ML-DSA-65 (NIST FIPS 204). This protects the receipt only: the payment is still signed with your account's ed25519 key.
+
+A second signature is only worth something if the ML-DSA key was tied to your account before ed25519 can be broken. So register it once, on your own account, with a `manage_data` entry `nirium-pq-v1` that holds sha-256 of the public key. The ledger dates it.
+
+```typescript
+import { pqKeygen, pqKeyRegistrationOperation, auditContentSha256, attestPq, verifyPq, checkPqKeyRegistration } from 'nirium';
+
+const pq = pqKeygen();                 // keep pq.seed (32 bytes) secret: pqKeygen(seed) rebuilds the pair
+// once: add pqKeyRegistrationOperation(pq.publicKey) to a transaction your account signs and sends
+
+const sha = auditContentSha256({ record });
+const pqAttestation = attestPq(sha, pq);                 // { alg: 'ml-dsa-65', key, signature }
+verifyPq(pqAttestation, sha);                             // { ok: true }
+await checkPqKeyRegistration('G...', pqAttestation.key);  // { status: 'first' | 'not-first' | 'not-registered', first }
+
+// Or let anchorAuditRecord sign both: ed25519 (`signer`) and ML-DSA-65 (`pqSigner`).
+// Only public keys and signatures are sent. It throws if the node does not confirm `pqAttested`.
+const anchor = await agent.anchorAuditRecord({ record, signer: keypair, pqSigner: pq });
+anchor.pqAttested;                                        // true
+```
+
+Accept the post-quantum signature only if the key is the **first** one the account registered (`status: 'first'`) and `first.registeredAt` is before the receipt was anchored. Why the first: anyone holding the account's ed25519 key can add an entry, so once ed25519 breaks an attacker could register a key of their own. The first entry was written while ed25519 still held. So register once and keep the seed: a key registered later, even to replace a lost one, does not count. `findPqKeyRegistration()` returns the registration only when the key is the first, and `findFirstPqKeyRegistration()` returns the account's first one whatever key it holds. If the account's history is too long to read, they throw rather than answer "not registered".
+
+The secret never leaves your process. The `manage_data` entry locks one base reserve of your own XLM until you remove it; removing it does not change which key was first.
+
+The Nirium node stores the `pq` block in anchored receipts on testnet and mainnet (since 4 Dec 2026), and `nirium verify` checks it since nirium-cli 4.1.0 (`--require-pq` to require it). Mainnet self-test, 4 Dec 2026: [`QmS3gaAi…X4jEtf`](https://nirium.xyz/verify?cid=QmS3gaAiADPXit864n38qy2sBQpW1NmSuARxQvg6X4jEtf), a Nirium self-test, not third-party use.
+
+Live check, 4 Dec 2026, testnet: a fresh account registered its key in [`32f00413…5dc5`](https://stellar.expert/explorer/testnet/tx/32f004136998bf37f1c0b81482a01de7ed2504fe23f6441fea21e797eb865dc5); both signatures verified over the same statement, a changed record failed, and `findPqKeyRegistration()` returned that transaction. A Nirium self-test, not third-party use.
+
+Live check of `pqSigner` and the first-key rule, 4 Dec 2026, testnet: another fresh account registered key A ([`02fd706e…e020`](https://stellar.expert/explorer/testnet/tx/02fd706e94c26dc9830736fa941d60ffe413e8ee8d1d41800cd2fd95e80ee020)) and anchored [`QmWwdPH9…wJjNBG`](https://nirium.xyz/verify?cid=QmWwdPH98fbStnEDYXCGZKpAz8u2qKU7pcba1EgKwJjNBG) with `anchorAuditRecord({ signer, pqSigner })`. It then registered key B ([`ef588465…c86b`](https://stellar.expert/explorer/testnet/tx/ef58846543245ba08f52f40b06fc78c4b1748961a37df7da9c741c0085b6c86b)) and anchored [`QmPAWPW5…Gs6j`](https://nirium.xyz/verify?cid=QmPAWPW5XzJmJY99cMQKQhMi7ma7ryb59A48cxB585Gs6j) with it. `nirium verify --require-pq` passes the first and fails the second ("registered a different post-quantum key first"). A Nirium self-test.
+
+### Private records: anchor without publishing
+
+`anchorAuditRecord({ record })` pins the record itself, where anyone can read it. For anything private (a loan, a customer, an approval), keep the record and anchor only its hash. A bare hash of a record with few possible values can be guessed by trying them, so `sealRecord()` adds a random 256-bit nonce. Chain records to make a later edit show up in every record after it, and put references through `hmacRef()`.
+
+```typescript
+import { sealRecord, verifyRecordChain, hmacRef } from 'nirium';
+
+const refKey = process.env.RECORD_REF_KEY!; // 32+ bytes, stays with you
+const accepted = sealRecord({ step: 'accepted', loan: 'L-1', amount: 5000 }, { chain: true });
+const disbursed = sealRecord({ step: 'disbursed', loan: 'L-1', ref: hmacRef(refKey, 'L-1', 'MPESA-QX12') }, { after: accepted });
+
+await agent.anchorAuditRecord({ hash: disbursed.sha256, signer: keypair, tag: 'loan' });
+// Store accepted.record and disbursed.record yourself. Later, anyone you give them to can check:
+verifyRecordChain([accepted.record, disbursed.record], [accepted.sha256, disbursed.sha256]); // { ok: true, problems: [] }
+```
+
+Only the hash and your signature leave your process; the body and the nonce never do. The chained, nonce-salted shape follows the pattern Shamba Records' Microvault shipped in its own record pinning.
 
 ### Keep your own copy
 
@@ -108,19 +164,22 @@ npx nirium-cli verify <cid> --hash <64-hex-sha256>
 | Category | Methods |
 |---|---|
 | Health | `ping()`, `health()`, `systemHealth()` |
-| Execution | `execute()`, `executeDemo()` |
+| Execution (closed with Treasury, 30 Nov 2026) | `execute()`, `executeDemo()` |
 | Market | `getTickers()`, `getMarket()`, `getStats()`, `getLoopStatus()`, `startLoop()`, `stopLoop()`, `triggerScan()` |
-| Signals | `createSubscription()`, `getSubscriptions()`, `deleteSubscription()`, `getSubscriptionStats()`, `getRecentSignals()` |
+| Signals (the hosted signal feed closed on 1 Dec 2026) | `createSubscription()`, `getSubscriptions()`, `deleteSubscription()`, `getSubscriptionStats()`, `getRecentSignals()` |
 | Skills | `getSkills()`, `installSkill()`, `uninstallSkill()`, `getSkillMarketplace()`, `executeSkillAction()` |
 | Strategies | `getStrategies()` |
 | Webhooks | `registerWebhook()`, `getWebhooks()`, `deleteWebhook()`, `testWebhook()` |
 | Auth | `getAuthToken()`, `createAuthKey()`, `getAuthKeys()`, `revokeAuthKey()` |
 | Revenue | `getRevenue()`, `getInfo()` |
 | Nodes | `getNodes()` |
-| Payouts | `createPayoutRun()`, `submitPayout()`, `onboardPayoutRecipient()`, `submitPayoutOnboard()`, `getPayoutRuns()`, `getPayoutTerms()`, `getPayoutInfo()` |
-| Treasury | `getTreasuryInfo()`, `getTreasuryVault()`, `getTreasuryVaults()`, `getTreasuryStrategyAsset()`, `deployTreasuryVault()`, `depositToTreasuryVault()`, `withdrawFromTreasuryVault()`, `setTreasuryRebalanceManager()`, `buildTreasuryRebalance()`, `proposeTreasuryRebalance()`, `executeTreasuryRebalance()`, `submitTreasuryTx()` |
+| Payouts (discontinued 30 Nov 2026) | `createPayoutRun()`, `submitPayout()`, `onboardPayoutRecipient()`, `submitPayoutOnboard()`, `getPayoutRuns()`, `getPayoutTerms()`, `getPayoutInfo()` |
+| Treasury (discontinued 30 Nov 2026) | `getTreasuryInfo()`, `getTreasuryVault()`, `getTreasuryVaults()`, `getTreasuryStrategyAsset()`, `deployTreasuryVault()`, `depositToTreasuryVault()`, `withdrawFromTreasuryVault()`, `setTreasuryRebalanceManager()`, `buildTreasuryRebalance()`, `proposeTreasuryRebalance()`, `executeTreasuryRebalance()`, `submitTreasuryTx()` |
 | Audit Trail | `anchorAuditRecord()`, `getAuditInfo()` |
 | Reporting | `getReportingSummary()`, `getReportingExport()`, `getReportingExportUrl()` |
+| Receipts (functions, not `Agent` methods) | `auditContentSha256()`, `attestAuditRecord()`, `receiptCid()`, `x402DecisionRecord()`, `x402PaymentRecord()`, `sellerReceiptOf()`, `checkReceiptExtensions()`, `x402AttemptId()`, `X402_DECISION_CODES`, `withPayToProof()`, `checkPayToProof()`, `evaluatePayToProofs()`, `payToProofMessage()`, `dohResolver()` |
+| Private records | `sealRecord()`, `verifyRecordChain()`, `privateRecordSha256()`, `hmacRef()`, `canonicalJson()` |
+| Post-quantum (preview) | `pqKeygen()`, `pqKeyId()`, `attestPq()`, `verifyPq()`, `pqKeyRegistrationOperation()`, `findFirstPqKeyRegistration()`, `checkPqKeyRegistration()`, `findPqKeyRegistration()` |
 | Admin | `configureLLM()` |
 | WebSocket | `subscribe()`, `onLog()`, `disconnect()` |
 | x402 Payments | `initX402()`, `x402Fetch()` |
@@ -152,7 +211,7 @@ agent.initX402({
   network: 'stellar:testnet',
 });
 
-const response = await agent.x402Fetch('https://nirium-agent.fly.dev/api/v1/premium/signals');
+const response = await agent.x402Fetch('https://nirium-agent.fly.dev/api/v1/premium/market');
 const data = await response.json();
 ```
 
@@ -246,6 +305,72 @@ Your hook is used as-is, so a class instance works: its prototype methods (`curr
 
 Each case is a `node:test` test. To use another runner, `policyConformanceCases(target)` returns the cases as `{ name, run }`. [`examples/x402-policy-daily-budget`](../../examples/x402-policy-daily-budget) runs it in CI.
 
+### Decision and payment records
+
+`onDecision` gives you what your policy answered, including refusals that signed nothing. Turn it into a record and anchor it:
+
+```ts
+import { Agent, x402DecisionRecord, x402PaymentRecord, sellerReceiptOf, withPayToProof } from 'nirium';
+
+let signed; // the context of the payment that was signed
+const policy = withPayToProof({          // optional: refuse a payTo the seller does not publish
+  evaluate: async (ctx) => BigInt(ctx.authorization.amount) > 500000n
+    ? { decision: 'DENY', code: 'AMOUNT_OVER_LIMIT', reason: 'above 0.05 USDC' }
+    : { decision: 'ALLOW', contextHash: ctx.contextHash },
+  onDecision: (r) => {
+    if (r.outcome === 'SIGNED') signed = r.context;
+    if (r.outcome === 'DENY') agent.anchorAuditRecord({ record: x402DecisionRecord(r), signer }).catch(console.error);
+  },
+});
+
+// after x402Fetch() returns `res`, with the settled transaction hash in `tx`:
+const body = new Uint8Array(await res.arrayBuffer());
+const record = x402PaymentRecord({ context: signed, tx, sellerReceipt: sellerReceiptOf(res), responseBody: body });
+await agent.anchorAuditRecord({ record, signer });
+```
+
+Both records carry the same `attempt` id. Keep the body and the seller's receipt: the record holds only their hashes, and `nirium verify <cid> --response-body body.bin` compares them. `sellerReceiptOf` does not check the seller's signature, and returns undefined when the seller sends no receipt. Format: [docs/receipt-extensions-v1.md](https://github.com/nirium-protocol/nirium/blob/main/docs/receipt-extensions-v1.md).
+
+#### Refusal codes
+
+A `DENY` or `WAIT` can carry one code from a closed list (`X402_DECISION_CODES`). Free text stays in `reason`; the code is what software reads, and `nirium verify` checks that it is on the list and matches the outcome.
+
+| Code | Outcome | Meaning |
+|---|---|---|
+| `AMOUNT_OVER_LIMIT` | DENY | The amount is above the payer's per-payment limit |
+| `NEEDS_APPROVAL` | WAIT | The amount needs a person to approve it |
+| `ASSET_NOT_ALLOWED` | DENY | The token is not on the payer's allowlist |
+| `PAYTO_NOT_ALLOWED` | DENY | The destination is not on the payer's allowlist |
+| `PAYTO_MISMATCH` | DENY | The seller publishes payout proofs and this payTo is not in them (see below) |
+| `FEE_PAYER_NOT_ALLOWED` | DENY | The fee payer is not an allowed facilitator |
+| `OTHER` | DENY or WAIT | Anything else; see `reason` |
+
+#### Check the extensions in your own code
+
+```ts
+import { checkReceiptExtensions, x402AttemptId } from 'nirium';
+
+const r = checkReceiptExtensions(doc.record, { sellerReceipt, responseBody: body });
+if (!r.ok) console.log(r.checks.filter((c) => !c.ok));   // which check failed, and why
+
+x402AttemptId(doc.record.payment);   // recompute the attempt id yourself
+```
+
+`present: false` means the record does not declare `ext: "nirium-receipt-extensions-v1"`, so nothing was checked and it reads as it always did. This checks the record's own fields only: the hash, the signature and the anchor are what `nirium verify <cid>` adds on top. The seller's own signature on its receipt is not checked.
+
+#### Payout proofs before signing (draft)
+
+`withPayToProof(policy)` asks the seller's domain whether the payTo of a 402 is one it publishes, following the draft [x402 Payout Proofs](https://github.com/x402-foundation/x402/issues/4320) (`x402payto1`, not a standard yet). The seller publishes a DNS TXT record at `_x402-payto.<host>` or a file at `https://<host>/.well-known/x402-payto.json`. Only a `mismatch` (the seller publishes proofs and this payTo is not in them) turns into `DENY` with `PAYTO_MISMATCH`, and the receipt records where and when the proof was read. A seller who publishes nothing is never blocked.
+
+```ts
+import { checkPayToProof, dohResolver } from 'nirium';
+
+const proof = await checkPayToProof({ url, payTo, network: 'stellar:pubnet' });
+proof.outcome; // verified | mismatch | forwarded | absent | malformed | unchecked
+```
+
+DNS goes through DNS over HTTPS (Cloudflare by default; `dohResolver({ url })` or your own `resolveTxt` replaces it). `evaluatePayToProofs()` judges answers you fetched yourself, and `payToProofMessage(domain, address, issued)` builds the message a seller signs. Only the exact host counts, and the proof binds through whoever controls the domain.
+
 ### MPP Charge (experimental)
 
 ```typescript
@@ -258,6 +383,7 @@ const response = await agent.mppFetch('https://your-mpp-server.example/resource'
 
 **Testnet: verified. Mainnet: not tested. Still experimental, not for production.**
 
+- **Known issue since 0.20.0, still open in this version:** this client fails with `prepared.toEnvelope(...).v1 is not a function`, because `@stellar/mpp` 0.7.1 (the latest on npm) does not support `@stellar/stellar-sdk` 17 yet. For MPP, use `nirium@0.19.8` with `@stellar/stellar-sdk@16` until a fixed `@stellar/mpp` is published; 0.19.8 paid Nirium's testnet endpoint over MPP on 23 Nov 2026 ([`4495861d…`](https://stellar.expert/explorer/testnet/tx/4495861d68c78baae41f969ead2b0d8b79cfdf34055f7f908cb8beecdfcebecb)). x402 and Audit Trail are not affected.
 - On 15 October 2026 (UTC) we paid Nirium's hosted **testnet** endpoint with this client (`nirium@0.16.1`), once in `pull` and once in `push` mode. Both settled on Stellar testnet and the server returned the resource: [`b8c4ed56…`](https://stellar.expert/explorer/testnet/tx/b8c4ed568f6eb41321b97d251d7f3727c57570a226d187e3675a9df03496e3ed) (pull), [`96d43d6f…`](https://stellar.expert/explorer/testnet/tx/96d43d6f4cf38fbd3a4df2c2bb6625e650c0d0509184d86c1e42c7e6ebdf242c) (push). The `402 Verification Failed` we saw on 1 October no longer reproduces.
 - We have **not tested the mainnet endpoint** (it would spend real USDC), so we cannot tell you it works there.
 - In `push` mode the payment settles on-chain before the server verifies it, so a request the server rejects is **not refunded**.
@@ -369,11 +495,11 @@ No in-memory store ships with the package, and you do not need Upstash: any stor
 
 | Access | Endpoints |
 |---|---|
-| **Public** (no key) | `health`, `loop/status`, `execute-demo`, `signals/recent`, `skills` list |
-| **Protected** (API key) | `execute`, `market`, `loop/start\|stop\|scan`, `subscriptions`, `skills/install`, `webhooks` |
-| **WebSocket** (JWT) | `/ws/signals` - real-time signal stream |
-| **x402 Premium** | `/api/v1/premium/signals` ($0.02 USDC), `/api/v1/premium/market` ($0.05 USDC). `/premium/signals` only exists on testnet: on mainnet it answers `501` (no signal source there) and does not charge. `/premium/market` is paid on both networks. |
-| **MPP Charge** | `/api/v1/mpp/signals`, `/api/v1/mpp/market` (testnet verified with settled payments on 15 Oct 2026, mainnet untested, see [MPP Charge](#mpp-charge-experimental)) |
+| **Public** (no key) | `health`, `loop/status`, `skills` list |
+| **Protected** (API key) | `market`, `loop/start\|stop\|scan`, `subscriptions`, `skills/install`, `webhooks` |
+| **WebSocket** (JWT) | `/ws/signals` - signal stream. The hosted endpoint did not accept connections when checked on 21 Nov 2026; run your own agent to use it. |
+| **x402 Premium** | `/api/v1/premium/market` ($0.05 USDC), paid on both networks. `/premium/signals` and `/premium/execute` were closed on 1 Dec 2026 and answer `410` without charging. |
+| **MPP Charge** | `/api/v1/mpp/market` (`/mpp/signals` closed on 1 Dec 2026; testnet verified with settled payments on 15 Oct 2026, mainnet untested, see [MPP Charge](#mpp-charge-experimental)) |
 
 ### x402 Metrics: Observability Wrapper
 
@@ -447,56 +573,14 @@ x402_settlement_latency_seconds_count{route="GET /signals"} 8
 
 No payer addresses or PII are included in metrics output - aggregates only.
 
-## Payouts
+## Treasury and Payouts (discontinued)
 
-Batch disbursement, non-custodial: the node builds an **unsigned** transaction, you sign it with your own wallet and broadcast it. Nirium never holds funds and never sees your keys.
-
-```typescript
-const run = await agent.createPayoutRun({
-  recipients: [{ wallet: 'GABC...', amount: '250.00' }],
-  acknowledgeTerms: true,       // required on every network - 403 without it
-});
-
-const signedXdr = await signWithYourWallet(run.xdr);
-const settled = await agent.submitPayout(run.runId, signedXdr);
-console.log(settled.txHash, settled.cid);   // on-chain hash + IPFS receipt
-```
-
-Licensed for **independent service payments only** - contractors, freelancers, B2B. Not for subordinate-employee salary. Read `getPayoutTerms()` before integrating; classifying recipients and meeting tax and labor obligations is the client's responsibility.
-
-Mainnet is invite-only during early access and additionally requires `clientInfo`.
-
-## Treasury Rebalance
-
-Two ways to rebalance a DeFindex vault between idle cash and an invested strategy. Neither is a swap. The contract's `rebalance()` accepts four instructions (`Unwind`, `Invest`, `SwapExactIn`, `SwapExactOut`); these methods only send `Unwind` and `Invest`. None of the four accepts a destination address, so withdrawing anywhere but back into the vault itself is not expressible.
-
-### Propose: you review and sign (open on testnet, invite-only on mainnet)
-
-The agent decides what it would do, using the same decision logic as the autonomous signer below, but it never signs. Works for any vault where you're already the on-chain rebalance manager. Open to any key on testnet. On mainnet it needs an invited (institutional) key, like every Treasury call that builds a transaction except withdraw; a free key gets a 403.
-
-```typescript
-const proposal = await agent.proposeTreasuryRebalance({
-  vault: 'CABC...',
-  caller: 'GABC...',   // must already be this vault's rebalanceManager on-chain
-  enterAt: 2.5,        // your own mandate - Nirium never supplies a default here
-  exitAt: 2.0,
-});
-
-if (proposal.instructions.length) {
-  const signedXdr = await signWithYourWallet(proposal.xdr!);
-  await agent.submitTreasuryTx(signedXdr);
-} else {
-  console.log('Nothing to propose:', proposal.reason);
-}
-```
-
-### Autonomous: Nirium signs, invite-only until a written legal opinion
-
-`executeTreasuryRebalance()` has Nirium sign and submit with its own RebalanceManager key - full autonomy, no per-cycle approval. **This is invite-only while a specific legal question stays open**: whether executing on a client's behalf without taking custody still counts as regulated facilitation under Mexican law. It only runs against vaults explicitly allowlisted server-side; calling it against any other vault returns 403, and Nirium's mainnet infrastructure returns 501 for it entirely, since that box holds no signing key by design. Ask if you want autonomous execution today - otherwise, `proposeTreasuryRebalance()` above gives you the same decision-making with you as the one who signs.
+Treasury and Payouts were tested only with the team's own funds and discontinued on 30 Nov 2026. The methods are still in this package, but the node no longer builds, signs or sends anything for them (it answers `410`).
 
 ## Requirements
 
-- Node.js >= 22.12.0. `@stellar/stellar-sdk` 16 and `@x402/stellar` 2.28 declare `>=22.0.0`, but stellar-sdk 16 depends on `@noble/hashes` 2.x, which is ESM-only, and this package is published as CommonJS: `require('nirium')` only works without a flag from Node 22.12.0 (on 22.11 it throws `ERR_REQUIRE_ESM`)
+- Node.js >= 22.12.0. `@stellar/stellar-sdk` 17 and `@x402/stellar` 2.32 both declare `>=22.12.0`: stellar-sdk depends on `@noble/hashes` 2.x, which is ESM-only, and this package is published as CommonJS, so `require('nirium')` only works without a flag from Node 22.12.0 (on 22.11 it throws `ERR_REQUIRE_ESM`)
+- Bring your own signer? With `@stellar/stellar-sdk` 17, `Keypair.sign()` returns a `Uint8Array`, and `Uint8Array.toString('base64')` does not throw: it returns a comma-separated list. Return `Buffer.from(keypair.sign(...)).toString('base64')` as `signedAuthEntry`
 - TypeScript >= 5.0
 
 ## Links
